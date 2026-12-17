@@ -1,0 +1,6 @@
+{
+  "name": "PGP Social",
+  "description": "Authentic, camera-only social network for Batswana with Omang verification, fair discovery feed, permanent connections, and BWP creator payouts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

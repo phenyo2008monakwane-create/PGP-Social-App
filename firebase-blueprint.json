@@ -1,0 +1,272 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private Botswana identity, compliance, and verification record isolated per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "phoneE164": { "type": "string" },
+        "city": { "type": "string" },
+        "omangLast4": { "type": "string" },
+        "ageBracket": { "type": "string", "enum": ["AGE_16_17", "AGE_18_PLUS"] },
+        "guardianConsent": { "type": "boolean" },
+        "guardianPhone": { "type": "string" },
+        "dataProtectionConsent": { "type": "boolean" },
+        "yellowBadge": { "type": "boolean" },
+        "faceSignatureSummary": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "handle",
+        "phoneE164",
+        "city",
+        "omangLast4",
+        "ageBracket",
+        "guardianConsent",
+        "dataProtectionConsent",
+        "yellowBadge",
+        "faceSignatureSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CreatorPublicProfile": {
+      "title": "CreatorPublicProfile",
+      "description": "Public creator card with zero PII for discovery feed and chat headers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "city": { "type": "string" },
+        "yellowBadge": { "type": "boolean" },
+        "discoverable": { "type": "boolean" },
+        "avatarBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "handle",
+        "city",
+        "yellowBadge",
+        "discoverable",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Camera-only post verified via AI liveness, face-match, and content moderation.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorHandle": { "type": "string" },
+        "creatorBadge": { "type": "boolean" },
+        "creatorAvatarBase64": { "type": "string" },
+        "city": { "type": "string" },
+        "caption": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["PHOTO", "VIDEO_CLIP"] },
+        "groupVideoRuleEnabled": { "type": "boolean" },
+        "faceMatchScore": { "type": "integer" },
+        "faceMatchNote": { "type": "string" },
+        "moderationPassed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PUBLISHED", "HIDDEN"] },
+        "mediaFrameBase64": { "type": "string" },
+        "viewCount": { "type": "integer" },
+        "baselineTarget": { "type": "integer" },
+        "verifiedLikeCount": { "type": "integer" },
+        "roundRobinSeed": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "creatorId",
+        "creatorName",
+        "creatorHandle",
+        "creatorBadge",
+        "city",
+        "caption",
+        "mediaType",
+        "groupVideoRuleEnabled",
+        "faceMatchScore",
+        "faceMatchNote",
+        "moderationPassed",
+        "status",
+        "mediaFrameBase64",
+        "viewCount",
+        "baselineTarget",
+        "verifiedLikeCount",
+        "roundRobinSeed",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Verified-only like record on a post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "likerId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "likerId", "creatorId", "createdAt"]
+    },
+    "FollowConnection": {
+      "title": "FollowConnection",
+      "description": "Permanent follow connection (no unfollow allowed).",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string" },
+        "targetId": { "type": "string" },
+        "targetName": { "type": "string" },
+        "targetHandle": { "type": "string" },
+        "targetBadge": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "targetId", "targetName", "targetHandle", "targetBadge", "createdAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Instant icebreaker and direct messaging thread between connected users.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "array" },
+        "lastMessage": { "type": "string" },
+        "blockedBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "participantNames", "lastMessage", "blockedBy", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a chat thread, including automated system icebreakers.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "systemMessage": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "participantUids", "senderId", "senderName", "text", "systemMessage", "createdAt"]
+    },
+    "UserBlock": {
+      "title": "UserBlock",
+      "description": "Safety block severing chats and hiding content from a blocked account.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string" },
+        "blockedId": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerId", "blockedId", "reason", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User report for safety moderation review.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "postId": { "type": "string" },
+        "category": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetUserId", "category", "details", "createdAt"]
+    },
+    "CreatorEarningEvent": {
+      "title": "CreatorEarningEvent",
+      "description": "Anti-farm verified-like earning credit (max 2 paid likes per liker-creator pair per day).",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "likerId": { "type": "string" },
+        "postId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "pairIndex": { "type": "integer" },
+        "amountThebe": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "likerId", "postId", "dateKey", "pairIndex", "amountThebe", "createdAt"]
+    },
+    "PayoutRequest": {
+      "title": "PayoutRequest",
+      "description": "Botswana mobile money withdrawal request (Orange Money, MyZaka, Smega).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "provider": { "type": "string", "enum": ["ORANGE_MONEY", "MYZAKA", "SMEGA"] },
+        "destinationPhone": { "type": "string" },
+        "amountThebe": { "type": "integer" },
+        "guardianApproved": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["PENDING_SETTLEMENT", "SETTLED"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "provider", "destinationPhone", "amountThebe", "guardianApproved", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only private user profile and Botswana Omang compliance metadata."
+    },
+    "/creators/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorPublicProfile" },
+      "description": "Public verified creator summary without PII."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Live CameraX verified posts in the round-robin discovery feed."
+    },
+    "/posts/{postId}/likes/{likerId}": {
+      "schema": { "$ref": "#/entities/PostLike" },
+      "description": "Unique verified-badge like per user per post."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/FollowConnection" },
+      "description": "Immutable permanent follow connections."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Direct chat threads opened on permanent follow."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside chat threads with denormalized participantUids."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/UserBlock" },
+      "description": "User-level safety blocks overriding chat and feed visibility."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Abuse and safety reports submitted by users."
+    },
+    "/creatorEarningEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CreatorEarningEvent" },
+      "description": "Anti-farm ledger credits generated by verified-badged likes."
+    },
+    "/users/{userId}/payoutRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PayoutRequest" },
+      "description": "Mobile money withdrawal requests per creator."
+    }
+  }
+}
