@@ -61,7 +61,13 @@ fun ChatsScreen(
     messagesState: UiState<List<ChatMessage>>,
     onSelectChat: (String?) -> Unit,
     onSendMessage: (ChatRoom, String) -> Unit,
-    onBlockAndReport: (targetId: String, targetName: String, category: String, details: String) -> Unit,
+    onBlockAndReport: (
+        targetId: String,
+        targetName: String,
+        category: String,
+        details: String,
+        textPreview: String?
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (chatsState) {
@@ -174,7 +180,13 @@ private fun ChatThreadView(
     messagesState: UiState<List<ChatMessage>>,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
-    onBlockAndReport: (targetId: String, targetName: String, category: String, details: String) -> Unit,
+    onBlockAndReport: (
+        targetId: String,
+        targetName: String,
+        category: String,
+        details: String,
+        textPreview: String?
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -327,11 +339,21 @@ private fun ChatThreadView(
     }
 
     if (showBlockDialog && otherUid.isNotBlank()) {
+        val recentMessagesPreview = remember(messagesState, chat.lastMessage) {
+            val msgs = (messagesState as? UiState.Success)?.data.orEmpty()
+                .filter { !it.systemMessage }
+                .takeLast(4)
+            if (msgs.isNotEmpty()) {
+                msgs.joinToString("\n") { "${it.senderName}: ${it.text}" }.take(600)
+            } else {
+                chat.lastMessage.takeIf { it.isNotBlank() }?.take(600)
+            }
+        }
         BlockAndReportDialog(
             targetName = otherName,
             onDismiss = { showBlockDialog = false },
             onConfirm = { category, details ->
-                onBlockAndReport(otherUid, otherName, category, details)
+                onBlockAndReport(otherUid, otherName, category, details, recentMessagesPreview)
                 showBlockDialog = false
                 onBack()
             }

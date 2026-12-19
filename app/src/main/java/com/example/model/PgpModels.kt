@@ -21,6 +21,24 @@ enum class PostStatus {
     HIDDEN
 }
 
+enum class CreatorSpecialty(val label: String, val firestoreValue: String) {
+    COMEDIAN("Comedian", "COMEDIAN"),
+    VLOGGER("Vlogger", "VLOGGER"),
+    DANCER("Dancer", "DANCER"),
+    SINGER("Singer", "SINGER"),
+    STORYTELLER("Storyteller", "STORYTELLER");
+
+    companion object {
+        const val REQUIRED_MATCHING_CLIPS = 5
+
+        fun fromFirestoreValue(value: String?): CreatorSpecialty? =
+            entries.firstOrNull {
+                it.firestoreValue.equals(value?.trim(), ignoreCase = true) ||
+                    it.label.equals(value?.trim(), ignoreCase = true)
+            }
+    }
+}
+
 enum class PayoutProvider(val displayName: String, val networkHint: String) {
     ORANGE_MONEY("Orange Money", "Orange Botswana (+267 72/74/75/76)"),
     MYZAKA("MyZaka", "Mascom Wireless (+267 71/73/77)"),
@@ -43,11 +61,15 @@ data class UserPrivateProfile(
     val phoneE164: String = "",
     val city: String = "Gaborone",
     val omangLast4: String = "",
+    val omangHash: String? = null,
     val ageBracket: String = AgeBracket.AGE_18_PLUS.name,
     val guardianConsent: Boolean = false,
     val guardianPhone: String? = null,
     val dataProtectionConsent: Boolean = false,
     val yellowBadge: Boolean = false,
+    val ceoBadge: Boolean = false,
+    val specialtyBadge: String? = null,
+    val specialtyCounts: Map<String, Int> = emptyMap(),
     val faceSignatureSummary: String = "",
     val avatarBase64: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -63,6 +85,8 @@ data class CreatorPublicProfile(
     val handle: String = "",
     val city: String = "Gaborone",
     val yellowBadge: Boolean = false,
+    val ceoBadge: Boolean = false,
+    val specialtyBadge: String? = null,
     val discoverable: Boolean = true,
     val avatarBase64: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -77,20 +101,37 @@ data class SocialPost(
     val creatorName: String = "",
     val creatorHandle: String = "",
     val creatorBadge: Boolean = false,
+    val ceoBadge: Boolean = false,
+    val creatorSpecialtyBadge: String? = null,
     val creatorAvatarBase64: String? = null,
     val city: String = "Gaborone",
+    val locationArea: String? = null,
+    val locationVerified: Boolean = false,
     val caption: String = "",
     val mediaType: String = MediaType.PHOTO.name,
+    val clipCategory: String? = null,
+    val durationSeconds: Int = 0,
     val groupVideoRuleEnabled: Boolean = false,
     val faceMatchScore: Int = 0,
     val faceMatchNote: String = "",
     val moderationPassed: Boolean = false,
     val status: String = PostStatus.PUBLISHED.name,
     val mediaFrameBase64: String = "",
+    val videoClipBase64: String? = null,
+    val videoChunkCount: Int = 0,
+    val clipFramesBase64: List<String> = emptyList(),
     val viewCount: Int = 0,
     val baselineTarget: Int = 100,
     val verifiedLikeCount: Int = 0,
     val roundRobinSeed: Int = 0,
+    val musicTrackId: String? = null,
+    val musicTrackTitle: String? = null,
+    val musicArtist: String? = null,
+    val youtubeMusicUrl: String? = null,
+    val audioChunkCount: Int = 0,
+    val audioFileExt: String? = null,
+    val audioMimeType: String? = null,
+    val musicVolumePercent: Int = 35,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -144,6 +185,27 @@ data class UserBlock(
 
 @Keep
 @IgnoreExtraProperties
+data class UserReport(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val targetUserId: String = "",
+    val postId: String? = null,
+    val category: String = "",
+    val details: String = "",
+    val reportedCreatorName: String? = null,
+    val reportedCreatorHandle: String? = null,
+    val reportedContentType: String? = null,
+    val reportedTextPreview: String? = null,
+    val reportedMediaFrameBase64: String? = null,
+    val status: String = "PENDING",
+    val adminActionNote: String? = null,
+    val reviewedByCeo: Boolean = false,
+    @ServerTimestamp val reviewedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CreatorEarningEvent(
     @DocumentId val id: String = "",
     val creatorId: String = "",
@@ -151,7 +213,7 @@ data class CreatorEarningEvent(
     val postId: String = "",
     val dateKey: String = "",
     val pairIndex: Int = 1,
-    val amountThebe: Int = 10,
+    val amountThebe: Int = 50,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -166,6 +228,48 @@ data class PayoutRequest(
     val guardianApproved: Boolean = false,
     val status: String = "PENDING_SETTLEMENT",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+enum class SafetyAlertType(val label: String, val firestoreValue: String) {
+    MISSING_PERSON("Missing Person Alert", "MISSING_PERSON"),
+    HUMAN_TRAFFICKING("Anti-Trafficking Tip", "HUMAN_TRAFFICKING"),
+    SAFETY_SOS("Personal Safety SOS", "SAFETY_SOS")
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SafetyCheckIn(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val city: String = "Gaborone",
+    val locality: String = "Gaborone",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val accuracyMeters: Int = 0,
+    val trackingEnabled: Boolean = false,
+    val status: String = "SAFE_CHECKIN",
+    val emergencyNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SafetyAlert(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val alertType: String = SafetyAlertType.MISSING_PERSON.firestoreValue,
+    val subjectName: String = "",
+    val city: String = "Gaborone",
+    val locality: String = "Gaborone",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val details: String = "",
+    val contactHint: String? = null,
+    val status: String = "ACTIVE",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 data class SponsoredAdItem(
@@ -194,5 +298,7 @@ data class PostModerationOutcome(
     val antiSpoofPassed: Boolean,
     val faceMatchPassed: Boolean,
     val facePresencePercent: Int,
-    val reason: String
+    val reason: String,
+    val detectedCategory: String? = null,
+    val categoryMatchesClip: Boolean = false
 )

@@ -21,12 +21,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
@@ -49,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,23 +62,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.CreatorSpecialty
 import com.example.model.FollowConnection
 import com.example.model.MediaType
+import com.example.model.SafetyAlert
+import com.example.model.SafetyAlertType
 import com.example.model.SocialPost
 import com.example.model.SponsoredAdItem
 import com.example.model.UiState
 import com.example.model.UserPrivateProfile
+import com.example.ui.components.LiveClipPlayer
+import com.example.ui.components.PostMusicBar
+import com.example.ui.components.ProfileIdentityBadges
 import com.example.ui.theme.BotswanaSkyBlue
 import com.example.ui.theme.BotswanaSkyDeep
 import com.example.ui.theme.PgpBadgeInk
 import com.example.ui.theme.PgpBadgeYellow
+import com.example.ui.theme.SafetyCrimson
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.BitmapUtils
+import com.example.util.IdentityLockHelper
 
 @Composable
 fun FeedScreen(
@@ -85,13 +98,32 @@ fun FeedScreen(
     onTrackImpression: (SocialPost) -> Unit,
     onLikePost: (SocialPost) -> Unit,
     onFollowAndChat: (SocialPost) -> Unit,
-    onBlockAndReport: (targetId: String, targetName: String, postId: String?, category: String, details: String) -> Unit,
+    onBlockAndReport: (
+        targetId: String,
+        targetName: String,
+        postId: String?,
+        category: String,
+        details: String,
+        creatorHandle: String?,
+        contentType: String?,
+        textPreview: String?,
+        mediaFrameBase64: String?
+    ) -> Unit,
     onHideOwnPost: (String) -> Unit,
     onOpenCapture: () -> Unit,
     onOpenVerification: () -> Unit = {},
+    isCeo: Boolean = false,
+    safetyAlerts: List<SafetyAlert> = emptyList(),
+    onOpenSafetyHub: () -> Unit = {},
+    onOpenAnalytics: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val followedIds = remember(follows) { follows.map { it.targetId }.toSet() }
+    val activeMissingAlerts = remember(safetyAlerts) {
+        safetyAlerts.filter {
+            it.alertType == SafetyAlertType.MISSING_PERSON.firestoreValue && it.status == "ACTIVE"
+        }
+    }
     var reportTargetPost by remember { mutableStateOf<SocialPost?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -117,17 +149,32 @@ fun FeedScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(
-                    color = PgpBadgeYellow,
-                    shape = RoundedCornerShape(10.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = "P0.10 / Verified Like",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PgpBadgeInk,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    Surface(
+                        color = PgpBadgeYellow,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "P0.50 / Verified Like",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PgpBadgeInk,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenAnalytics,
+                        modifier = Modifier.testTag("feed_open_analytics_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Analytics,
+                            contentDescription = "Open Creator Analytics",
+                            tint = BotswanaSkyBlue
+                        )
+                    }
                 }
             }
         }
@@ -165,6 +212,47 @@ fun FeedScreen(
                             .testTag("feed_verify_now_button")
                     ) {
                         Text("Verify", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        if (activeMissingAlerts.isNotEmpty()) {
+            val latestAlert = activeMissingAlerts.first()
+            Surface(
+                color = SafetyCrimson.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("feed_missing_person_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ReportProblem,
+                        contentDescription = null,
+                        tint = SafetyCrimson,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Botswana Missing Person (${activeMissingAlerts.size}): ${latestAlert.subjectName}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SafetyCrimson
+                        )
+                        Text(
+                            text = "${latestAlert.locality} • ${latestAlert.contactHint ?: "Police 999 / Childline 116"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenSafetyHub,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Safety Hub")
                     }
                 }
             }
@@ -216,9 +304,22 @@ fun FeedScreen(
                             LaunchedEffect(post.id) {
                                 onTrackImpression(post)
                             }
+                            val isSelf = post.creatorId == myProfile.userId
+                            val renderedPost = if (isSelf) {
+                                post.copy(
+                                    creatorName = myProfile.displayName,
+                                    creatorHandle = myProfile.handle,
+                                    ceoBadge = post.ceoBadge || myProfile.ceoBadge || isCeo,
+                                    creatorSpecialtyBadge = myProfile.specialtyBadge ?: post.creatorSpecialtyBadge,
+                                    creatorAvatarBase64 = myProfile.avatarBase64,
+                                    city = myProfile.city
+                                )
+                            } else {
+                                post
+                            }
                             SocialPostCard(
-                                post = post,
-                                isSelf = post.creatorId == myProfile.userId,
+                                post = renderedPost,
+                                isSelf = isSelf,
                                 isFollowing = post.creatorId in followedIds,
                                 onLike = { onLikePost(post) },
                                 onFollowAndChat = { onFollowAndChat(post) },
@@ -249,7 +350,11 @@ fun FeedScreen(
                     target.creatorName,
                     target.id,
                     category,
-                    details
+                    details,
+                    target.creatorHandle,
+                    if (target.mediaType == MediaType.VIDEO_CLIP.name) "POST_VIDEO" else "POST_PHOTO",
+                    target.caption,
+                    target.mediaFrameBase64
                 )
                 reportTargetPost = null
             }
@@ -308,12 +413,26 @@ private fun SocialPostCard(
     onBlockAndReport: () -> Unit,
     onHideOwnPost: () -> Unit
 ) {
+    val context = LocalContext.current
     val postBitmap = remember(post.mediaFrameBase64) {
         BitmapUtils.fromBase64DataUri(post.mediaFrameBase64)
     }
     val avatarBitmap = remember(post.creatorAvatarBase64) {
         BitmapUtils.fromBase64DataUri(post.creatorAvatarBase64)
     }
+    val localClipFile = remember(post.id, post.mediaType) {
+        if (post.mediaType == MediaType.VIDEO_CLIP.name) {
+            IdentityLockHelper.getLocalClipFile(context, post.id)
+        } else {
+            null
+        }
+    }
+    val localAudioFile = remember(post.id) {
+        IdentityLockHelper.getLocalAudioFile(context, post.id)
+    }
+    val hasImportedAudio = localAudioFile != null || post.audioChunkCount > 0
+    var isVideoPlaying by remember(post.id) { mutableStateOf(false) }
+    var videoToggleRequest by remember(post.id) { mutableIntStateOf(0) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -355,34 +474,45 @@ private fun SocialPostCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = post.creatorName,
-                            style = MaterialTheme.typography.titleSmall
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (post.creatorBadge) {
-                            Spacer(Modifier.width(5.dp))
-                            Surface(
-                                color = PgpBadgeYellow,
-                                shape = CircleShape,
-                                modifier = Modifier.size(18.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = "Yellow PGP Badge",
-                                        tint = PgpBadgeInk,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
+                        ProfileIdentityBadges(
+                            yellowBadge = post.creatorBadge,
+                            ceoBadge = post.ceoBadge,
+                            specialtyBadge = post.creatorSpecialtyBadge,
+                            badgeSize = 18.dp
+                        )
                     }
                     Text(
                         text = "@${post.creatorHandle} • ${post.city}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!post.locationArea.isNullOrBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocationOn,
+                                contentDescription = "Post area",
+                                tint = BotswanaSkyBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = post.locationArea,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BotswanaSkyBlue
+                            )
+                        }
+                    }
                 }
 
                 if (!isSelf) {
@@ -408,7 +538,81 @@ private fun SocialPostCard(
             }
 
             // Live Captured Media
-            if (postBitmap != null) {
+            if (post.mediaType == MediaType.VIDEO_CLIP.name) {
+                val clipSpecialty = CreatorSpecialty.fromFirestoreValue(post.clipCategory)
+                LiveClipPlayer(
+                    postId = post.id,
+                    localVideoFile = localClipFile,
+                    videoClipBase64 = post.videoClipBase64,
+                    videoChunkCount = post.videoChunkCount,
+                    clipFramesBase64 = post.clipFramesBase64,
+                    fallbackBitmap = postBitmap,
+                    durationSeconds = post.durationSeconds,
+                    localAudioFile = localAudioFile,
+                    audioChunkCount = post.audioChunkCount,
+                    audioFileExt = post.audioFileExt,
+                    musicVolumePercent = post.musicVolumePercent,
+                    externalPlayRequest = videoToggleRequest,
+                    onPlayingStateChanged = { isVideoPlaying = it },
+                    testTagPrefix = "feed_clip_player_${post.id}",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp),
+                    topStartOverlay = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE CLIP",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PgpBadgeYellow,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (clipSpecialty != null) {
+                                Surface(
+                                    color = BotswanaSkyDeep.copy(alpha = 0.88f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = clipSpecialty.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = VerifiedEmerald.copy(alpha = 0.9f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    if (post.groupVideoRuleEnabled) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Group,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        text = "Face Match ${post.faceMatchScore}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            } else if (postBitmap != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -432,7 +636,7 @@ private fun SocialPostCard(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (post.mediaType == MediaType.VIDEO_CLIP.name) "LIVE CLIP" else "LIVE CAM",
+                                text = "LIVE CAM",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = PgpBadgeYellow,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -469,6 +673,19 @@ private fun SocialPostCard(
             Text(
                 text = post.caption,
                 style = MaterialTheme.typography.bodyLarge
+            )
+
+            PostMusicBar(
+                postId = post.id,
+                musicTrackTitle = post.musicTrackTitle,
+                musicArtist = post.musicArtist,
+                audioChunkCount = post.audioChunkCount,
+                audioFileExt = post.audioFileExt,
+                musicVolumePercent = post.musicVolumePercent,
+                localAudioFile = localAudioFile,
+                isSyncedWithVideo = post.mediaType == MediaType.VIDEO_CLIP.name && hasImportedAudio,
+                isVideoPlaying = isVideoPlaying,
+                onToggleVideoPlayback = { videoToggleRequest++ }
             )
 
             // Fair Impression Rotation Progress

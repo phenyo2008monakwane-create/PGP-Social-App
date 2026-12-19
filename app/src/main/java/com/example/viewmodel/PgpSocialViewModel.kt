@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,23 +11,33 @@ import com.example.model.AgeBracket
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.CreatorEarningEvent
+import com.example.model.CreatorPublicProfile
+import com.example.model.CreatorSpecialty
 import com.example.model.FollowConnection
 import com.example.model.IdentityVerificationOutcome
 import com.example.model.MediaType
 import com.example.model.PayoutProvider
 import com.example.model.PayoutRequest
 import com.example.model.PostModerationOutcome
+import com.example.model.PostStatus
+import com.example.model.SafetyAlert
+import com.example.model.SafetyAlertType
+import com.example.model.SafetyCheckIn
 import com.example.model.SocialPost
 import com.example.model.SponsoredAdItem
 import com.example.model.UiState
 import com.example.model.UserBlock
 import com.example.model.UserPrivateProfile
+import com.example.model.UserReport
 import com.example.util.BitmapUtils
+import com.example.util.CapturedSafetyLocation
+import com.example.util.MAX_IMPORTED_AUDIO_BYTES
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +51,10 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -60,6 +74,19 @@ sealed interface PostPublishState {
     data class Error(val message: String) : PostPublishState
 }
 
+sealed interface EditProfileState {
+    data object Idle : EditProfileState
+    data object Saving : EditProfileState
+    data object Saved : EditProfileState
+    data class Error(val message: String) : EditProfileState
+}
+
+sealed interface DeleteAccountState {
+    data object Idle : DeleteAccountState
+    data object Deleting : DeleteAccountState
+    data class Error(val message: String) : DeleteAccountState
+}
+
 data class WalletSummary(
     val todayThebe: Int,
     val dailyCapThebe: Int = 10_000,
@@ -68,6 +95,108 @@ data class WalletSummary(
     val availableThebe: Int,
     val todayPaidLikesCount: Int
 )
+
+data class DailyEarningPoint(
+    val dateKey: String,
+    val dayLabel: String,
+    val amountThebe: Int,
+    val paidLikesCount: Int
+)
+
+data class AnalyticsSummary(
+    val totalPosts: Int = 0,
+    val publishedPosts: Int = 0,
+    val hiddenPosts: Int = 0,
+    val photoCount: Int = 0,
+    val videoCount: Int = 0,
+    val totalViews: Int = 0,
+    val totalVerifiedLikes: Int = 0,
+    val likeRatePercent: Int = 0,
+    val averageFaceMatchScore: Int = 0,
+    val priorityDiscoveryCount: Int = 0,
+    val graduatedBaselineCount: Int = 0,
+    val followersCount: Int = 0,
+    val followingCount: Int = 0,
+    val totalPaidLikesCount: Int = 0,
+    val payoutsCount: Int = 0,
+    val sevenDayEarnings: List<DailyEarningPoint> = emptyList(),
+    val bestPost: SocialPost? = null
+)
+
+object AnalyticsCalculator {
+    fun compute(
+        myPosts: List<SocialPost>,
+        earnings: List<CreatorEarningEvent>,
+        payouts: List<PayoutRequest>,
+        followersCount: Int,
+        followingCount: Int,
+        referenceTimeMillis: Long = System.currentTimeMillis()
+    ): AnalyticsSummary {
+        val publishedPosts = myPosts.count { it.status == PostStatus.PUBLISHED.name }
+        val hiddenPosts = myPosts.count { it.status != PostStatus.PUBLISHED.name }
+        val photoCount = myPosts.count { it.mediaType == MediaType.PHOTO.name }
+        val videoCount = myPosts.count { it.mediaType == MediaType.VIDEO_CLIP.name }
+        val totalViews = myPosts.sumOf { it.viewCount.coerceAtLeast(0) }
+        val totalVerifiedLikes = myPosts.sumOf { it.verifiedLikeCount.coerceAtLeast(0) }
+        val likeRatePercent = if (totalViews > 0) {
+            ((totalVerifiedLikes * 100.0) / totalViews).toInt().coerceIn(0, 100)
+        } else 0
+        val averageFaceMatchScore = if (myPosts.isNotEmpty()) {
+            myPosts.map { it.faceMatchScore.coerceIn(0, 100) }.average().toInt()
+        } else 0
+        val priorityDiscoveryCount = myPosts.count {
+            it.status == PostStatus.PUBLISHED.name && it.viewCount < it.baselineTarget
+        }
+        val graduatedBaselineCount = myPosts.count {
+            it.status == PostStatus.PUBLISHED.name && it.viewCount >= it.baselineTarget
+        }
+
+        val keyFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dayFormatter = SimpleDateFormat("EEE", Locale.US)
+        val earningsByDate = earnings.groupBy { it.dateKey }
+        val cal = Calendar.getInstance()
+        val sevenDayPoints = (-6..0).map { offset ->
+            cal.timeInMillis = referenceTimeMillis
+            cal.add(Calendar.DAY_OF_YEAR, offset)
+            val date = cal.time
+            val key = keyFormatter.format(date)
+            val label = dayFormatter.format(date)
+            val dayEvents = earningsByDate[key].orEmpty()
+            DailyEarningPoint(
+                dateKey = key,
+                dayLabel = label,
+                amountThebe = dayEvents.sumOf { it.amountThebe.coerceAtLeast(0) }.coerceAtMost(10_000),
+                paidLikesCount = dayEvents.size
+            )
+        }
+
+        val bestPost = myPosts.maxWithOrNull(
+            compareBy<SocialPost> { it.verifiedLikeCount }
+                .thenBy { it.viewCount }
+                .thenBy { it.faceMatchScore }
+        )
+
+        return AnalyticsSummary(
+            totalPosts = myPosts.size,
+            publishedPosts = publishedPosts,
+            hiddenPosts = hiddenPosts,
+            photoCount = photoCount,
+            videoCount = videoCount,
+            totalViews = totalViews,
+            totalVerifiedLikes = totalVerifiedLikes,
+            likeRatePercent = likeRatePercent,
+            averageFaceMatchScore = averageFaceMatchScore,
+            priorityDiscoveryCount = priorityDiscoveryCount,
+            graduatedBaselineCount = graduatedBaselineCount,
+            followersCount = followersCount.coerceAtLeast(0),
+            followingCount = followingCount.coerceAtLeast(0),
+            totalPaidLikesCount = earnings.size,
+            payoutsCount = payouts.size,
+            sevenDayEarnings = sevenDayPoints,
+            bestPost = bestPost
+        )
+    }
+}
 
 class PgpSocialViewModel(
     private val repository: PgpSocialRepository,
@@ -95,9 +224,64 @@ class PgpSocialViewModel(
                 initialValue = initialValue
             )
 
+    val isCeo: Boolean = repository.isCurrentUserCeo()
+
     val profileState: StateFlow<UiState<UserPrivateProfile?>> =
         repository.observePrivateProfile(currentUserId)
             .toUiStateFlow(fallbackError = "Failed to load verification profile")
+
+    val ceoReportsState: StateFlow<UiState<List<UserReport>>> =
+        if (isCeo) {
+            repository.observeCeoReports()
+                .toUiStateFlow(fallbackError = "Failed to load moderation reports")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val mySubmittedReportsState: StateFlow<UiState<List<UserReport>>> =
+        repository.observeMySubmittedReports(currentUserId)
+            .toUiStateFlow(fallbackError = "Failed to load your submitted reports")
+
+    val ceoPostsMapState: StateFlow<Map<String, SocialPost>> =
+        if (isCeo) {
+            repository.observeAllPostsForCeo()
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Failed loading CEO post previews", error)
+                    emit(emptyMap())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = emptyMap()
+                )
+        } else {
+            MutableStateFlow(emptyMap())
+        }
+
+    val ceoCreatorsState: StateFlow<UiState<List<CreatorPublicProfile>>> =
+        if (isCeo) {
+            repository.observeAllCreatorsForAdmin()
+                .toUiStateFlow(fallbackError = "Failed to load community users")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val mySafetyCheckInState: StateFlow<UiState<SafetyCheckIn?>> =
+        repository.observeMySafetyCheckIn(currentUserId)
+            .toUiStateFlow(fallbackError = "Failed to load safety check-in")
+
+    val safetyAlertsState: StateFlow<UiState<List<SafetyAlert>>> =
+        repository.observeSafetyAlerts()
+            .toUiStateFlow(fallbackError = "Failed to load Botswana safety alerts")
+
+    val ceoSafetyCheckInsState: StateFlow<UiState<List<SafetyCheckIn>>> =
+        if (isCeo) {
+            repository.observeAllSafetyCheckInsForCeo()
+                .toUiStateFlow(fallbackError = "Failed to load safety check-ins")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
 
     val blocksState: StateFlow<UiState<List<UserBlock>>> =
         repository.observeMyBlocks(currentUserId)
@@ -106,6 +290,14 @@ class PgpSocialViewModel(
     val followsState: StateFlow<UiState<List<FollowConnection>>> =
         repository.observeMyFollows(currentUserId)
             .toUiStateFlow(fallbackError = "Failed to load connections")
+
+    val followersState: StateFlow<UiState<List<FollowConnection>>> =
+        repository.observeMyFollowers(currentUserId)
+            .toUiStateFlow(fallbackError = "Failed to load followers")
+
+    val myPostsState: StateFlow<UiState<List<SocialPost>>> =
+        repository.observeMyPosts(currentUserId)
+            .toUiStateFlow(fallbackError = "Failed to load your posts")
 
     val feedPostsState: StateFlow<UiState<List<SocialPost>>> =
         combine(
@@ -178,6 +370,33 @@ class PgpSocialViewModel(
                 initialValue = WalletSummary(0, 10_000, 0, 0, 0, 0)
             )
 
+    val analyticsSummaryState: StateFlow<AnalyticsSummary> =
+        combine(
+            myPostsState,
+            earningsState,
+            payoutsState,
+            followersState,
+            followsState
+        ) { postsUi, earningsUi, payoutsUi, followersUi, followsUi ->
+            AnalyticsCalculator.compute(
+                myPosts = (postsUi as? UiState.Success)?.data.orEmpty(),
+                earnings = (earningsUi as? UiState.Success)?.data.orEmpty(),
+                payouts = (payoutsUi as? UiState.Success)?.data.orEmpty(),
+                followersCount = (followersUi as? UiState.Success)?.data?.size ?: 0,
+                followingCount = (followsUi as? UiState.Success)?.data?.size ?: 0
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = AnalyticsCalculator.compute(
+                myPosts = emptyList(),
+                earnings = emptyList(),
+                payouts = emptyList(),
+                followersCount = 0,
+                followingCount = 0
+            )
+        )
+
     private val _selectedChatId = MutableStateFlow<String?>(null)
     val selectedChatId: StateFlow<String?> = _selectedChatId.asStateFlow()
 
@@ -197,8 +416,17 @@ class PgpSocialViewModel(
     private val _publishState = MutableStateFlow<PostPublishState>(PostPublishState.Idle)
     val publishState: StateFlow<PostPublishState> = _publishState.asStateFlow()
 
+    private val _editProfileState = MutableStateFlow<EditProfileState>(EditProfileState.Idle)
+    val editProfileState: StateFlow<EditProfileState> = _editProfileState.asStateFlow()
+
+    private val _deleteAccountState = MutableStateFlow<DeleteAccountState>(DeleteAccountState.Idle)
+    val deleteAccountState: StateFlow<DeleteAccountState> = _deleteAccountState.asStateFlow()
+
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    private val _singleAccountConflict = MutableStateFlow<String?>(null)
+    val singleAccountConflict: StateFlow<String?> = _singleAccountConflict.asStateFlow()
 
     private val seenImpressionIds = mutableSetOf<String>()
 
@@ -235,15 +463,31 @@ class PgpSocialViewModel(
         _publishState.value = PostPublishState.Idle
     }
 
+    fun resetEditProfileState() {
+        _editProfileState.value = EditProfileState.Idle
+    }
+
     fun selectChat(chatId: String?) {
         _selectedChatId.value = chatId
+    }
+
+    fun checkDeviceSingleAccountLock(deviceHash: String) {
+        viewModelScope.launch {
+            repository.checkDeviceLockForNewAccount(deviceHash)
+                .onSuccess { _singleAccountConflict.value = null }
+                .onFailure { err ->
+                    _singleAccountConflict.value = err.localizedMessage
+                        ?: "One account per person: this device is already registered to another account."
+                }
+        }
     }
 
     fun skipVerification(
         displayName: String = "",
         handle: String = "",
         phoneDigits: String = "",
-        city: String = ""
+        city: String = "",
+        deviceHash: String = ""
     ) {
         viewModelScope.launch {
             _verificationState.value = VerificationActionState.Analyzing
@@ -266,6 +510,8 @@ class PgpSocialViewModel(
                 phoneE164 = cleanPhone,
                 city = cleanCity,
                 omangLast4 = "0000",
+                omangHash = null,
+                deviceHash = deviceHash.takeIf { it.length == 64 },
                 ageBracket = AgeBracket.AGE_18_PLUS,
                 guardianConsent = false,
                 guardianPhone = null,
@@ -285,12 +531,72 @@ class PgpSocialViewModel(
         }
     }
 
+    fun updateUserProfile(
+        displayName: String,
+        handle: String,
+        city: String,
+        newPhotoBitmap: Bitmap?,
+        removePhoto: Boolean,
+        emulatorPreviewMode: Boolean = false
+    ) {
+        viewModelScope.launch {
+            _editProfileState.value = EditProfileState.Saving
+            var encodedAvatar: String? = null
+            if (newPhotoBitmap != null && !removePhoto) {
+                val activeProfile = (profileState.value as? UiState.Success)?.data
+                val verifiedSelfie = BitmapUtils.fromBase64DataUri(activeProfile?.avatarBase64)
+                val photoCheck = aiRepository.moderateProfilePhoto(
+                    photoBitmap = newPhotoBitmap,
+                    verifiedSelfieBitmap = verifiedSelfie,
+                    verifiedFaceSummary = activeProfile?.faceSignatureSummary.orEmpty(),
+                    enforceFaceMatch = activeProfile?.yellowBadge == true,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+                val outcome = photoCheck.getOrElse { err ->
+                    _editProfileState.value = EditProfileState.Error(
+                        err.localizedMessage ?: "Profile photo check failed."
+                    )
+                    return@launch
+                }
+                if (!outcome.approved || !outcome.faceMatchPassed) {
+                    val errorMsg = if (!outcome.faceMatchPassed) {
+                        "Face does not match the face used for verification. Photo deleted."
+                    } else {
+                        outcome.reason
+                    }
+                    _editProfileState.value = EditProfileState.Error(errorMsg)
+                    _bannerMessage.value = errorMsg
+                    return@launch
+                }
+                encodedAvatar = BitmapUtils.toBase64DataUri(newPhotoBitmap, maxDimension = 320, quality = 70)
+            }
+
+            val saveResult = repository.updateProfileDetails(
+                displayName = displayName,
+                handle = handle,
+                city = city,
+                newAvatarBase64 = encodedAvatar,
+                removeAvatar = removePhoto
+            )
+            saveResult.onSuccess {
+                _editProfileState.value = EditProfileState.Saved
+                _bannerMessage.value = "Profile updated!"
+            }.onFailure { err ->
+                _editProfileState.value = EditProfileState.Error(
+                    err.localizedMessage ?: "Could not save profile changes."
+                )
+            }
+        }
+    }
+
     fun verifyAndSaveIdentity(
         displayName: String,
         handle: String,
         phoneE164: String,
         city: String,
         omangLast4: String,
+        omangHash: String = "",
+        deviceHash: String = "",
         ageBracket: AgeBracket,
         guardianConsent: Boolean,
         guardianPhone: String?,
@@ -322,6 +628,8 @@ class PgpSocialViewModel(
                     phoneE164 = phoneE164,
                     city = city,
                     omangLast4 = omangLast4,
+                    omangHash = omangHash.takeIf { it.length == 64 },
+                    deviceHash = deviceHash.takeIf { it.length == 64 },
                     ageBracket = ageBracket,
                     guardianConsent = guardianConsent,
                     guardianPhone = guardianPhone,
@@ -352,7 +660,20 @@ class PgpSocialViewModel(
         mediaType: MediaType,
         groupVideoRuleEnabled: Boolean,
         capturedFrames: List<Bitmap>,
-        emulatorPreviewMode: Boolean = false
+        emulatorPreviewMode: Boolean = false,
+        capturedLocation: CapturedSafetyLocation? = null,
+        requestedSpecialty: CreatorSpecialty? = null,
+        durationSeconds: Int = 0,
+        videoFilePath: String? = null,
+        musicTrackId: String? = null,
+        musicTrackTitle: String? = null,
+        musicArtist: String? = null,
+        audioFilePath: String? = null,
+        audioFileExt: String? = null,
+        audioMimeType: String? = null,
+        musicVolumePercent: Int = 35,
+        onPersistLocalClip: (String) -> Unit = {},
+        onPersistLocalAudio: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
             _publishState.value = PostPublishState.Moderating
@@ -364,18 +685,111 @@ class PgpSocialViewModel(
                 isVideoClip = mediaType == MediaType.VIDEO_CLIP,
                 groupVideoRuleEnabled = groupVideoRuleEnabled,
                 caption = caption,
+                requestedSpecialty = requestedSpecialty,
                 emulatorPreviewMode = emulatorPreviewMode
             )
             moderationResult.onSuccess { outcome ->
-                if (!outcome.approved) {
+                if (!outcome.approved || !outcome.faceMatchPassed || !outcome.safetyPassed || !outcome.antiSpoofPassed) {
                     _publishState.value = PostPublishState.Rejected(outcome)
+                    _bannerMessage.value = if (!outcome.faceMatchPassed) {
+                        "Face does not match your verification face. Content deleted."
+                    } else {
+                        "Content blocked & deleted by safety check."
+                    }
                     return@launch
                 }
+
+                val isVideo = mediaType == MediaType.VIDEO_CLIP
                 val frameBase64 = BitmapUtils.toBase64DataUri(
                     capturedFrames.first(),
-                    maxDimension = 640,
-                    quality = 72
+                    maxDimension = if (isVideo) 480 else 640,
+                    quality = 70
                 )
+
+                val encodedVideoPayload = if (isVideo && !videoFilePath.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            val file = File(videoFilePath)
+                            if (file.exists() && file.length() in 1025L..360_000L) {
+                                val inline = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                                    .takeIf { it.length <= 520_000 }
+                                Pair(inline, emptyList<String>())
+                            } else if (file.exists() && file.length() in 360_001L..19_000_000L) {
+                                val rawBytes = file.readBytes()
+                                val chunkSize = 340_000
+                                val chunks = mutableListOf<String>()
+                                var offset = 0
+                                while (offset < rawBytes.size && chunks.size < 58) {
+                                    val end = minOf(offset + chunkSize, rawBytes.size)
+                                    val slice = rawBytes.copyOfRange(offset, end)
+                                    chunks.add(Base64.encodeToString(slice, Base64.NO_WRAP))
+                                    offset = end
+                                }
+                                Pair(null, chunks)
+                            } else {
+                                Pair(null, emptyList())
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed preparing MP4 payload: ${e.message}")
+                            Pair(null, emptyList())
+                        }
+                    }
+                } else {
+                    Pair(null, emptyList())
+                }
+                val videoClipBase64 = encodedVideoPayload.first
+                val videoChunksBase64 = encodedVideoPayload.second
+
+                val clipFramesBase64 = if (isVideo && videoClipBase64 == null && videoChunksBase64.isEmpty() && capturedFrames.isNotEmpty()) {
+                    withContext(Dispatchers.Default) {
+                        capturedFrames.take(12).mapNotNull { bmp ->
+                            BitmapUtils.toBase64DataUri(bmp, maxDimension = 220, quality = 50)
+                                .takeIf { it.length <= 28_000 }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val audioChunksBase64 = if (!audioFilePath.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            val file = File(audioFilePath)
+                            if (file.exists() && file.length() in 256L..MAX_IMPORTED_AUDIO_BYTES) {
+                                val rawBytes = file.readBytes()
+                                val chunkSize = 340_000
+                                val chunks = mutableListOf<String>()
+                                var offset = 0
+                                while (offset < rawBytes.size && chunks.size < 38) {
+                                    val end = minOf(offset + chunkSize, rawBytes.size)
+                                    val slice = rawBytes.copyOfRange(offset, end)
+                                    chunks.add(Base64.encodeToString(slice, Base64.NO_WRAP))
+                                    offset = end
+                                }
+                                chunks
+                            } else {
+                                emptyList()
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed preparing imported audio payload: ${e.message}")
+                            emptyList()
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val verifiedCategory = if (isVideo) {
+                    val detected = CreatorSpecialty.fromFirestoreValue(outcome.detectedCategory)
+                    when {
+                        outcome.categoryMatchesClip && detected != null -> detected.firestoreValue
+                        else -> "GENERAL"
+                    }
+                } else {
+                    null
+                }
+
+                val postId = repository.generatePostId()
                 val publishResult = repository.publishVerifiedPost(
                     profile = profile,
                     caption = caption,
@@ -383,11 +797,52 @@ class PgpSocialViewModel(
                     groupVideoRuleEnabled = groupVideoRuleEnabled,
                     faceMatchScore = outcome.facePresencePercent,
                     faceMatchNote = outcome.reason,
-                    mediaFrameBase64 = frameBase64
+                    mediaFrameBase64 = frameBase64,
+                    locationArea = capturedLocation?.locality,
+                    locationVerified = capturedLocation != null,
+                    clipCategory = verifiedCategory,
+                    durationSeconds = durationSeconds,
+                    videoClipBase64 = videoClipBase64,
+                    videoChunksBase64 = videoChunksBase64,
+                    clipFramesBase64 = clipFramesBase64,
+                    musicTrackId = musicTrackId,
+                    musicTrackTitle = musicTrackTitle,
+                    musicArtist = musicArtist,
+                    audioChunksBase64 = audioChunksBase64,
+                    audioFileExt = audioFileExt,
+                    audioMimeType = audioMimeType,
+                    musicVolumePercent = musicVolumePercent,
+                    postId = postId
                 )
-                publishResult.onSuccess { postId ->
-                    _publishState.value = PostPublishState.Published(postId, outcome)
-                    _bannerMessage.value = "Live post cleared & queued for 100 fair impressions!"
+                publishResult.onSuccess { published ->
+                    if (isVideo && !videoFilePath.isNullOrBlank()) {
+                        onPersistLocalClip(published.postId)
+                    }
+                    if (!audioFilePath.isNullOrBlank() && audioChunksBase64.isNotEmpty()) {
+                        onPersistLocalAudio(published.postId)
+                    }
+                    if (capturedLocation != null) {
+                        repository.upsertSafetyCheckIn(
+                            profile = profile,
+                            city = capturedLocation.city,
+                            locality = capturedLocation.locality,
+                            latitude = capturedLocation.latitude,
+                            longitude = capturedLocation.longitude,
+                            accuracyMeters = capturedLocation.accuracyMeters,
+                            trackingEnabled = true,
+                            status = "SAFE_CHECKIN"
+                        )
+                    }
+                    _publishState.value = PostPublishState.Published(published.postId, outcome)
+                    val matchedSpec = CreatorSpecialty.fromFirestoreValue(published.clipCategory)
+                    _bannerMessage.value = when {
+                        matchedSpec != null && published.newCategoryCount == CreatorSpecialty.REQUIRED_MATCHING_CLIPS ->
+                            "Congrats! 5/5 ${matchedSpec.label} clips matched — ${matchedSpec.label} badge unlocked!"
+                        matchedSpec != null && published.newCategoryCount > 0 ->
+                            "${matchedSpec.label} clip verified (${published.newCategoryCount}/5 toward badge) & queued for 100 fair views!"
+                        else ->
+                            "Live post cleared & queued for 100 fair impressions!"
+                    }
                 }.onFailure { err ->
                     _publishState.value = PostPublishState.Error(
                         err.localizedMessage ?: "Could not publish verified post."
@@ -397,6 +852,79 @@ class PgpSocialViewModel(
                 _publishState.value = PostPublishState.Error(
                     err.localizedMessage ?: "Content moderation check failed."
                 )
+            }
+        }
+    }
+
+    fun recordSafetyCheckIn(
+        profile: UserPrivateProfile,
+        location: CapturedSafetyLocation?,
+        trackingEnabled: Boolean,
+        status: String = "SAFE_CHECKIN",
+        emergencyNote: String? = null
+    ) {
+        viewModelScope.launch {
+            val city = location?.city ?: profile.city.ifBlank { "Gaborone" }
+            val locality = location?.locality ?: city
+            val lat = location?.latitude ?: 0.0
+            val lng = location?.longitude ?: 0.0
+            val acc = location?.accuracyMeters ?: 0
+            repository.upsertSafetyCheckIn(
+                profile = profile,
+                city = city,
+                locality = locality,
+                latitude = lat,
+                longitude = lng,
+                accuracyMeters = acc,
+                trackingEnabled = trackingEnabled,
+                status = status,
+                emergencyNote = emergencyNote
+            ).onSuccess {
+                _bannerMessage.value = if (trackingEnabled) {
+                    "Safety location updated: $locality"
+                } else {
+                    "Safety location tracking paused."
+                }
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to update safety location."
+            }
+        }
+    }
+
+    fun submitSafetyAlert(
+        alertType: SafetyAlertType,
+        subjectName: String,
+        city: String,
+        locality: String,
+        latitude: Double,
+        longitude: Double,
+        details: String,
+        contactHint: String?
+    ) {
+        viewModelScope.launch {
+            repository.submitSafetyAlert(
+                alertType = alertType,
+                subjectName = subjectName,
+                city = city,
+                locality = locality,
+                latitude = latitude,
+                longitude = longitude,
+                details = details,
+                contactHint = contactHint
+            ).onSuccess {
+                _bannerMessage.value = "${alertType.label} logged with location ($locality)."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Could not submit safety alert."
+            }
+        }
+    }
+
+    fun resolveSafetyAlert(alertId: String) {
+        viewModelScope.launch {
+            repository.resolveSafetyAlert(alertId).onSuccess {
+                _bannerMessage.value = "Safety alert marked resolved."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to update safety alert."
             }
         }
     }
@@ -415,7 +943,7 @@ class PgpSocialViewModel(
             res.onSuccess { credited ->
                 _bannerMessage.value = when {
                     post.creatorId == profile.userId -> "Liked your own post."
-                    credited -> "Verified like sent! +P0.10 credited from ad pool."
+                    credited -> "Verified like sent! +P0.50 credited from ad pool."
                     else -> "Already liked or daily creator anti-farm limit reached."
                 }
             }.onFailure { err ->
@@ -462,10 +990,34 @@ class PgpSocialViewModel(
         postId: String?,
         category: String,
         details: String,
+        reportedCreatorName: String? = targetName,
+        reportedCreatorHandle: String? = null,
+        reportedContentType: String? = null,
+        reportedTextPreview: String? = null,
+        reportedMediaFrameBase64: String? = null,
         onBlocked: () -> Unit = {}
     ) {
         viewModelScope.launch {
-            val res = repository.blockAndReportUser(targetUserId, postId, category, details)
+            val safeSnapshotMedia = reportedMediaFrameBase64?.let { raw ->
+                if (raw.length <= 220_000) {
+                    raw
+                } else {
+                    BitmapUtils.fromBase64DataUri(raw)?.let { bmp ->
+                        BitmapUtils.toBase64DataUri(bmp, maxDimension = 320, quality = 60)
+                    }
+                }
+            }
+            val res = repository.blockAndReportUser(
+                targetUserId = targetUserId,
+                postId = postId,
+                category = category,
+                details = details,
+                reportedCreatorName = reportedCreatorName,
+                reportedCreatorHandle = reportedCreatorHandle,
+                reportedContentType = reportedContentType,
+                reportedTextPreview = reportedTextPreview,
+                reportedMediaFrameBase64 = safeSnapshotMedia
+            )
             res.onSuccess {
                 _selectedChatId.value = null
                 _bannerMessage.value = "$targetName blocked & reported. Chat severed and feed updated."
@@ -483,6 +1035,72 @@ class PgpSocialViewModel(
             }.onFailure { err ->
                 _bannerMessage.value = err.localizedMessage ?: "Failed to hide post."
             }
+        }
+    }
+
+    fun hideReportedPostAsCeo(postId: String, reportId: String? = null) {
+        viewModelScope.launch {
+            repository.hideReportedPostAsCeo(postId, reportId).onSuccess {
+                _bannerMessage.value = "Reported post hidden from public feed."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to hide reported post."
+            }
+        }
+    }
+
+    fun removeReportedPostAsCeo(postId: String, reportId: String? = null) {
+        viewModelScope.launch {
+            repository.removeReportedPostAsCeo(postId, reportId).onSuccess {
+                _bannerMessage.value = "Reported content permanently removed."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to remove reported content."
+            }
+        }
+    }
+
+    fun dismissReportAsCeo(reportId: String) {
+        viewModelScope.launch {
+            repository.dismissReportAsCeo(reportId).onSuccess {
+                _bannerMessage.value = "Report marked reviewed & dismissed."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to dismiss report."
+            }
+        }
+    }
+
+    fun deleteMyAccount(
+        profile: UserPrivateProfile?,
+        deviceHash: String?,
+        onNeedReauth: (suspend () -> Result<Unit>)? = null,
+        onAccountDeletedCleanup: suspend () -> Unit
+    ) {
+        viewModelScope.launch {
+            _deleteAccountState.value = DeleteAccountState.Deleting
+            val res = repository.deleteMyAccountPermanently(
+                profile = profile,
+                deviceHash = deviceHash,
+                onNeedReauth = onNeedReauth
+            )
+            res.onSuccess { authDeleted ->
+                onAccountDeletedCleanup()
+                _deleteAccountState.value = DeleteAccountState.Idle
+                _bannerMessage.value = if (authDeleted) {
+                    "Your PGP Social account and data have been permanently deleted."
+                } else {
+                    "Your PGP Social profile and data were permanently deleted."
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to delete account."
+                _deleteAccountState.value = DeleteAccountState.Error(msg)
+                _bannerMessage.value = msg
+            }
+        }
+    }
+
+    fun syncCeoBadgeIfNeeded() {
+        if (!isCeo) return
+        viewModelScope.launch {
+            repository.syncCeoBadgeOnExistingProfile()
         }
     }
 

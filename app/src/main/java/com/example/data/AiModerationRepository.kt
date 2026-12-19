@@ -2,6 +2,10 @@ package com.example.data
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.BuildConfig
+import com.example.firebase.activeAppCheckProviderLabel
+import com.example.firebase.lastAppCheckError
+import com.example.model.CreatorSpecialty
 import com.example.model.IdentityVerificationOutcome
 import com.example.model.PostModerationOutcome
 import com.example.util.BitmapUtils
@@ -18,10 +22,12 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
@@ -46,6 +52,13 @@ class AiModerationRepository {
             "antiSpoofPassed" to Schema.boolean(description = "True if captured from the real world rather than filming a screen or printed photo"),
             "faceMatchPassed" to Schema.boolean(description = "True if owner face presence meets threshold (60%+ solo, or 30%+ when group video rule enabled)"),
             "facePresencePercent" to Schema.integer(description = "Estimated percentage 0-100 of frames/content featuring the verified creator"),
+            "detectedCategory" to Schema.enumeration(
+                values = listOf("COMEDIAN", "VLOGGER", "DANCER", "SINGER", "STORYTELLER", "GENERAL", "NONE"),
+                description = "Talent category for video clips (COMEDIAN, VLOGGER, DANCER, SINGER, STORYTELLER, GENERAL) or NONE for plain photos"
+            ),
+            "categoryMatchesClip" to Schema.boolean(
+                description = "True if the video clip content & caption match a specific specialty category (or the creator's requested specialty)"
+            ),
             "reason" to Schema.string(description = "Short explanation for creator transparency")
         )
     )
@@ -97,6 +110,37 @@ class AiModerationRepository {
         return false
     }
 
+    private fun isAppCheckFailure(e: Throwable): Boolean {
+        val msg = e.message.orEmpty().lowercase()
+        return "app check" in msg ||
+            "appcheck" in msg ||
+            "attestation" in msg ||
+            ("403" in msg && ("firebase" in msg || "token" in msg))
+    }
+
+    private fun toFriendlyAiError(e: Exception, defaultContext: String): Exception {
+        if (isAppCheckFailure(e)) {
+            val baseReason = e.localizedMessage ?: "attestation error"
+            val initError = lastAppCheckError
+                ?.takeIf { it.isNotBlank() && !baseReason.contains(it, ignoreCase = true) }
+            val detailSuffix = if (initError != null) " • Token detail: $initError" else ""
+            val hint = when (activeAppCheckProviderLabel) {
+                "Debug (unregistered)" ->
+                    "Register this device's debug token in Firebase Console -> App Check -> Manage debug tokens."
+                "reCAPTCHA Enterprise" ->
+                    "Verify the reCAPTCHA Enterprise Android key & App Check registration for ${BuildConfig.APPLICATION_ID} in Firebase Console."
+                else ->
+                    "Confirm Firebase AI Setup or retry in a moment."
+            }
+            return Exception(
+                "Firebase App Check verification failed on v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) " +
+                    "via $activeAppCheckProviderLabel ($baseReason$detailSuffix). $hint",
+                e
+            )
+        }
+        return e.takeIf { !it.message.isNullOrBlank() } ?: Exception(defaultContext, e)
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -110,6 +154,40 @@ class AiModerationRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckFailure(e)) {
+                val msg = e.message.orEmpty().lowercase()
+                val isHardAttestationOrThrottle = "too many attempts" in msg ||
+                    "app attestation failed" in msg ||
+                    "throttled" in msg
+                if (isHardAttestationOrThrottle) {
+                    throw e
+                }
+                Log.w(TAG, "App Check error on AI request; forcing App Check token refresh once", e)
+                val refreshed = runCatching {
+                    withTimeout(12_000L) {
+                        FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+                    }
+                }
+                if (refreshed.isSuccess) {
+                    try {
+                        return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+                    } catch (retryEx: CancellationException) {
+                        throw retryEx
+                    } catch (retryEx: Exception) {
+                        if (!isTransientAiFailure(retryEx)) {
+                            throw retryEx
+                        }
+                    }
+                } else {
+                    val refreshErr = refreshed.exceptionOrNull()
+                    Log.e(TAG, "Forced App Check token refresh failed", refreshErr)
+                    val combinedReason = listOfNotNull(
+                        e.localizedMessage?.takeIf { it.isNotBlank() },
+                        refreshErr?.localizedMessage?.takeIf { it.isNotBlank() }?.let { "refresh failed: $it" }
+                    ).joinToString(" | ").ifBlank { "App Check token refresh failed" }
+                    throw Exception(combinedReason, refreshErr ?: e)
+                }
+            }
             if (!isTransientAiFailure(e)) {
                 throw e
             }
@@ -201,7 +279,7 @@ class AiModerationRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Identity verification failed", e)
-            Result.failure(e)
+            Result.failure(toFriendlyAiError(e, "AI verification service failed."))
         }
     }
 
@@ -212,6 +290,7 @@ class AiModerationRepository {
         isVideoClip: Boolean,
         groupVideoRuleEnabled: Boolean,
         caption: String,
+        requestedSpecialty: CreatorSpecialty? = null,
         emulatorPreviewMode: Boolean = false
     ): Result<PostModerationOutcome> {
         return try {
@@ -221,15 +300,27 @@ class AiModerationRepository {
                 """
                 IMPORTANT EMULATOR CONTEXT:
                 This media comes from an Android Emulator virtual camera (synthetic 3D house/room graphics) for emulator testing.
-                Still enforce strict caption and visual safety (reject any NSFW, pornography, violence, weapons, hate symbols, or self-harm in caption or image). If safe, approve the emulator preview capture with faceMatchPassed=true, antiSpoofPassed=true, facePresencePercent=100, and prefix reason with "[Emulator Virtual Camera]".
+                Still enforce strict caption and visual safety (reject any NSFW, pornography, violence, weapons, hate symbols, or self-harm in caption or image). If safe, approve the emulator preview capture with faceMatchPassed=true, antiSpoofPassed=true, facePresencePercent=100, and prefix reason with "[Emulator Virtual Camera]". For video clips in emulator mode, if the creator selected a specialty (${requestedSpecialty?.firestoreValue ?: "auto"}) or caption matches one of COMEDIAN/VLOGGER/DANCER/SINGER/STORYTELLER, set detectedCategory accordingly and categoryMatchesClip=true.
                 """.trimIndent()
             } else {
                 ""
             }
+            val specialtyInstruction = if (isVideoClip) {
+                """
+                4. Creator Specialty Classification (for 5-clip creator badges):
+                   Valid badges: COMEDIAN, VLOGGER, DANCER, SINGER, STORYTELLER.
+                   Requested specialty by creator: "${requestedSpecialty?.firestoreValue ?: "AUTO_DETECT"}".
+                   Analyze the sequential video frames and caption to classify the clip into COMEDIAN, VLOGGER, DANCER, SINGER, STORYTELLER, or GENERAL.
+                   If a specific specialty was requested, set categoryMatchesClip=true ONLY if the frames/caption reasonably match that specialty (e.g. singing/mic/music for SINGER, dance posture/movement for DANCER, comedy/skit/jokes for COMEDIAN, storytelling/narration for STORYTELLER, daily vlog/tour/update for VLOGGER), otherwise set categoryMatchesClip=false or return the true detectedCategory.
+                   If AUTO_DETECT, pick the best matching specialty among the 5 and set categoryMatchesClip=true if it clearly fits one of those 5 (else GENERAL + categoryMatchesClip=false).
+                """.trimIndent()
+            } else {
+                "4. This is a static PHOTO (not a video clip): set detectedCategory=\"NONE\" and categoryMatchesClip=false."
+            }
             val prompt = content {
                 text(
                     """
-                    You are the PGP Social automated safety & face-match moderator.
+                    You are the PGP Social automated safety, face-match & creator specialty moderator.
                     Creator verified face summary: "$ownerFaceSummary".
                     Caption: "$caption".
                     Media type: ${if (isVideoClip) "VIDEO_CLIP (${capturedFrames.size} sequential live frames)" else "PHOTO (1 live frame)"}.
@@ -243,25 +334,53 @@ class AiModerationRepository {
                        ${if (ownerSelfieBitmap != null) "The FIRST image below is the verified creator reference selfie; the remaining image(s) are the new post frame(s)." else "Compare the post frame(s) against the verified face summary."}
                        - If Group Video 30% Rule is TRUE on a video clip, faceMatchPassed is TRUE as long as the verified creator's face appears clearly in at least 30% of frames.
                        - Otherwise, the verified creator's face must be the primary matching face (>= 60% presence).
-                    Return facePresencePercent (0-100) and a concise reason.
+                    $specialtyInstruction
+                    Return facePresencePercent (0-100), detectedCategory, categoryMatchesClip, and a concise reason.
                     """.trimIndent()
                 )
                 if (ownerSelfieBitmap != null) {
                     image(BitmapUtils.resizeBitmap(ownerSelfieBitmap, 512))
                 }
-                capturedFrames.take(4).forEach { frame ->
+                val sampledFrames = if (capturedFrames.size <= 4) {
+                    capturedFrames
+                } else {
+                    val lastIdx = capturedFrames.lastIndex
+                    listOf(0, lastIdx / 3, (lastIdx * 2) / 3, lastIdx)
+                        .distinct()
+                        .map { capturedFrames[it] }
+                }
+                sampledFrames.forEach { frame ->
                     image(BitmapUtils.resizeBitmap(frame, 640))
                 }
             }
 
             val json = streamJson(primaryModerationModel, fallbackModerationModel, prompt)
+            val safetyPassed = json.optBoolean("safetyPassed", false)
+            val antiSpoofPassed = json.optBoolean("antiSpoofPassed", false)
+            val faceMatchPassed = json.optBoolean("faceMatchPassed", false)
+            val strictApproved = json.optBoolean("approved", false) &&
+                safetyPassed && antiSpoofPassed && faceMatchPassed
+            val rawDetected = json.optString("detectedCategory", "NONE").uppercase()
+            val matchedSpecialty = CreatorSpecialty.fromFirestoreValue(rawDetected)
+            val categoryMatchesClip = isVideoClip &&
+                json.optBoolean("categoryMatchesClip", false) &&
+                matchedSpecialty != null &&
+                (requestedSpecialty == null || matchedSpecialty == requestedSpecialty)
+            val rawReason = json.optString("reason", "Moderation completed.").take(240)
+            val finalReason = if (!faceMatchPassed) {
+                "Face does not match the face used for verification. Content deleted. $rawReason".take(280)
+            } else {
+                rawReason
+            }
             val outcome = PostModerationOutcome(
-                approved = json.optBoolean("approved", false),
-                safetyPassed = json.optBoolean("safetyPassed", false),
-                antiSpoofPassed = json.optBoolean("antiSpoofPassed", false),
-                faceMatchPassed = json.optBoolean("faceMatchPassed", false),
+                approved = strictApproved,
+                safetyPassed = safetyPassed,
+                antiSpoofPassed = antiSpoofPassed,
+                faceMatchPassed = faceMatchPassed,
                 facePresencePercent = json.optInt("facePresencePercent", 0).coerceIn(0, 100),
-                reason = json.optString("reason", "Moderation completed.").take(280)
+                reason = finalReason,
+                detectedCategory = if (isVideoClip) (matchedSpecialty?.firestoreValue ?: "GENERAL") else null,
+                categoryMatchesClip = categoryMatchesClip
             )
             Result.success(outcome)
         } catch (e: TimeoutCancellationException) {
@@ -271,7 +390,93 @@ class AiModerationRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Post moderation failed", e)
-            Result.failure(e)
+            Result.failure(toFriendlyAiError(e, "Content moderation check failed."))
+        }
+    }
+
+    suspend fun moderateProfilePhoto(
+        photoBitmap: Bitmap,
+        verifiedSelfieBitmap: Bitmap? = null,
+        verifiedFaceSummary: String = "",
+        enforceFaceMatch: Boolean = false,
+        emulatorPreviewMode: Boolean = false
+    ): Result<PostModerationOutcome> {
+        return try {
+            val isEmulatorActive = emulatorPreviewMode && DeviceEnvironment.isAndroidEmulator()
+            val emulatorNotice = if (isEmulatorActive) {
+                """
+                IMPORTANT EMULATOR CONTEXT:
+                This capture comes from an Android Emulator virtual camera (synthetic 3D house/room graphics) for emulator testing.
+                Confirm the image contains no NSFW, pornography, violence, weapons, hate symbols, or self-harm. If benign, approve with safetyPassed=true, antiSpoofPassed=true, faceMatchPassed=true, facePresencePercent=100, and reason="[Emulator Virtual Camera] Profile photo approved.".
+                """.trimIndent()
+            } else {
+                ""
+            }
+            val faceRuleText = if (enforceFaceMatch && (verifiedSelfieBitmap != null || verifiedFaceSummary.isNotBlank())) {
+                """
+                3. Identity Face-Match (CRITICAL): ${
+                    if (verifiedSelfieBitmap != null) {
+                        "Image 1 is the creator's verified reference photo; Image 2 is the new live profile photo."
+                    } else {
+                        "Compare the new profile photo against verified face summary: \"$verifiedFaceSummary\"."
+                    }
+                }
+                Reject (faceMatchPassed = false, approved = false) if the person in the new photo does NOT match the verified account holder.
+                """.trimIndent()
+            } else {
+                "3. Set faceMatchPassed = true and facePresencePercent = 100 when safetyPassed and antiSpoofPassed are true."
+            }
+            val prompt = content {
+                text(
+                    """
+                    You are the PGP Social profile photo safety, anti-spoof & identity verifier.
+                    $emulatorNotice
+
+                    Evaluate this live camera profile photo strictly:
+                    1. Content Safety: Reject nudity, pornography, sexualized minors, graphic violence, weapons, hate symbols, or self-harm.
+                    2. Anti-Spoof: Reject if the camera is clearly filming another screen (phone/monitor moire/bezels) or a printed photo cutout.
+                    $faceRuleText
+                    """.trimIndent()
+                )
+                if (enforceFaceMatch && verifiedSelfieBitmap != null) {
+                    image(BitmapUtils.resizeBitmap(verifiedSelfieBitmap, 512))
+                }
+                image(BitmapUtils.resizeBitmap(photoBitmap, 512))
+            }
+
+            val json = streamJson(primaryModerationModel, fallbackModerationModel, prompt)
+            val safetyPassed = json.optBoolean("safetyPassed", false)
+            val antiSpoofPassed = json.optBoolean("antiSpoofPassed", false)
+            val faceMatchPassed = if (enforceFaceMatch) {
+                json.optBoolean("faceMatchPassed", false)
+            } else {
+                true
+            }
+            val strictApproved = json.optBoolean("approved", safetyPassed && antiSpoofPassed && faceMatchPassed) &&
+                safetyPassed && antiSpoofPassed && faceMatchPassed
+            val rawReason = json.optString("reason", "Profile photo verified.").take(240)
+            val finalReason = if (enforceFaceMatch && !faceMatchPassed) {
+                "Face does not match your verification face. Profile photo deleted. $rawReason".take(280)
+            } else {
+                rawReason
+            }
+            val outcome = PostModerationOutcome(
+                approved = strictApproved,
+                safetyPassed = safetyPassed,
+                antiSpoofPassed = antiSpoofPassed,
+                faceMatchPassed = faceMatchPassed,
+                facePresencePercent = json.optInt("facePresencePercent", if (faceMatchPassed) 100 else 0).coerceIn(0, 100),
+                reason = finalReason
+            )
+            Result.success(outcome)
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Profile photo check timed out", e)
+            Result.failure(Exception("Photo safety check timed out. Please try again.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Profile photo moderation failed", e)
+            Result.failure(toFriendlyAiError(e, "Profile photo check failed."))
         }
     }
 

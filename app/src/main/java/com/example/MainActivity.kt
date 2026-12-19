@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,10 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,23 +59,36 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
+import com.example.auth.clearCredentialSession
+import com.example.auth.reauthenticateWithGoogle
 import com.example.auth.signOut
 import com.example.data.AiModerationRepository
 import com.example.data.PgpSocialRepository
 import com.example.firebase.configureAppCheck
 import com.example.model.UiState
+import com.example.ui.screens.AnalyticsLandingScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CameraStudioScreen
 import com.example.ui.screens.ChatsScreen
+import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.FeedScreen
 import com.example.ui.screens.LaunchSplashOverlay
 import com.example.ui.screens.OmangVerificationScreen
-import com.example.ui.screens.WalletAndProfileScreen
+import com.example.ui.screens.ProfileLandingScreen
+import com.example.ui.screens.ReportsAndSafetyLandingScreen
+import com.example.ui.screens.WalletPayoutsScreen
 import com.example.ui.theme.PgpSocialTheme
+import com.example.util.IdentityLockHelper
+import com.example.util.ImportedMusicPlayerController
+import com.example.util.ReportNotificationHelper
+import com.example.util.SafetyLocationHelper
 import com.example.viewmodel.PgpSocialViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+
+private const val ROUTE_WALLET = "wallet"
+private const val ROUTE_ANALYTICS = "analytics"
 
 private enum class MainTab(
     val route: String,
@@ -77,9 +96,10 @@ private enum class MainTab(
     val icon: ImageVector
 ) {
     FEED("feed", "Feed", Icons.Filled.DynamicFeed),
-    CAPTURE("capture", "Capture", Icons.Filled.CameraAlt),
+    CAPTURE("capture", "Studio", Icons.Filled.CameraAlt),
     CHATS("chats", "Chats", Icons.Filled.ChatBubble),
-    WALLET("wallet", "Wallet", Icons.Filled.AccountBalanceWallet)
+    REPORTS("reports", "Reports", Icons.Filled.Shield),
+    PROFILE("profile", "Profile", Icons.Filled.Person)
 }
 
 class MainActivity : ComponentActivity() {
@@ -101,6 +121,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")) {
+            configureAppCheck(this, intent)
         }
     }
 }
@@ -135,6 +163,7 @@ fun AppNavigation() {
         key(user.uid) {
             AuthenticatedPgpApp(
                 currentUserId = user.uid,
+                credentialManager = credentialManager,
                 onSignOut = {
                     signOut(credentialManager = credentialManager, scope = scope)
                 }
@@ -146,6 +175,7 @@ fun AppNavigation() {
 @Composable
 private fun AuthenticatedPgpApp(
     currentUserId: String,
+    credentialManager: CredentialManager,
     onSignOut: () -> Unit
 ) {
     val viewModel: PgpSocialViewModel = viewModel(
@@ -168,6 +198,8 @@ private fun AuthenticatedPgpApp(
 
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val verificationState by viewModel.verificationState.collectAsStateWithLifecycle()
+    val editProfileState by viewModel.editProfileState.collectAsStateWithLifecycle()
+    val deleteAccountState by viewModel.deleteAccountState.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -178,7 +210,157 @@ private fun AuthenticatedPgpApp(
         }
     }
 
+    val context = LocalContext.current
+    val deviceHash = remember(context) { IdentityLockHelper.getDeviceLockHash(context) }
+    val performAccountDeletion: (com.example.model.UserPrivateProfile?) -> Unit = { activeProfile ->
+        ImportedMusicPlayerController.stop()
+        viewModel.deleteMyAccount(
+            profile = activeProfile,
+            deviceHash = deviceHash,
+            onNeedReauth = { reauthenticateWithGoogle(context, credentialManager) },
+            onAccountDeletedCleanup = {
+                IdentityLockHelper.clearAllLocalClips(context)
+                context.getSharedPreferences("pgp_admin_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+                clearCredentialSession(credentialManager)
+            }
+        )
+    }
+    val singleAccountConflict by viewModel.singleAccountConflict.collectAsStateWithLifecycle()
+    val ceoReportsState by viewModel.ceoReportsState.collectAsStateWithLifecycle()
+    val ceoCreatorsState by viewModel.ceoCreatorsState.collectAsStateWithLifecycle()
+    val safetyAlertsState by viewModel.safetyAlertsState.collectAsStateWithLifecycle()
+    val mySafetyCheckInState by viewModel.mySafetyCheckInState.collectAsStateWithLifecycle()
+    val knownReportIds = remember(currentUserId) { mutableSetOf<String>() }
+    var initializedReportsSnapshot by remember(currentUserId) { mutableStateOf(false) }
+    val knownSafetyAlertIds = remember(currentUserId) { mutableSetOf<String>() }
+    var initializedSafetyAlertsSnapshot by remember(currentUserId) { mutableStateOf(false) }
+    var newUsersAlertCount by remember(currentUserId) { mutableIntStateOf(0) }
+    var didAutoSessionCheckIn by remember(currentUserId) { mutableStateOf(false) }
+
+    LaunchedEffect(currentUserId, deviceHash) {
+        viewModel.checkDeviceSingleAccountLock(deviceHash)
+    }
+
+    LaunchedEffect(viewModel.isCeo) {
+        if (viewModel.isCeo) {
+            viewModel.syncCeoBadgeIfNeeded()
+            ReportNotificationHelper.ensureChannel(context)
+        }
+    }
+
+    LaunchedEffect(profileState, mySafetyCheckInState) {
+        if (didAutoSessionCheckIn) return@LaunchedEffect
+        val profile = (profileState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val checkIn = (mySafetyCheckInState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (checkIn.trackingEnabled && SafetyLocationHelper.hasLocationPermission(context)) {
+            didAutoSessionCheckIn = true
+            SafetyLocationHelper.getCurrentForegroundLocation(context, profile.city)?.let { loc ->
+                viewModel.recordSafetyCheckIn(
+                    profile = profile,
+                    location = loc,
+                    trackingEnabled = true,
+                    status = "SAFE_CHECKIN",
+                    emergencyNote = checkIn.emergencyNote
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel.isCeo, ceoReportsState) {
+        if (!viewModel.isCeo) return@LaunchedEffect
+        val reports = (ceoReportsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (!initializedReportsSnapshot) {
+            knownReportIds.addAll(reports.map { it.id })
+            initializedReportsSnapshot = true
+            if (reports.isNotEmpty()) {
+                val pending = reports.count { it.status == "PENDING" || it.status.isBlank() }
+                if (pending > 0) {
+                    snackbarHostState.showSnackbar(
+                        "CEO Inbox: $pending pending report(s) available in Reports."
+                    )
+                }
+            }
+        } else {
+            val newlyArrived = reports.filter { it.id.isNotBlank() && it.id !in knownReportIds }
+            if (newlyArrived.isNotEmpty()) {
+                newlyArrived.forEach { report ->
+                    knownReportIds.add(report.id)
+                    ReportNotificationHelper.showNewReportNotification(context, report)
+                }
+                val latest = newlyArrived.first()
+                snackbarHostState.showSnackbar(
+                    "New Report (${latest.category}): Open Reports to review."
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel.isCeo, safetyAlertsState) {
+        if (!viewModel.isCeo) return@LaunchedEffect
+        val alerts = (safetyAlertsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (!initializedSafetyAlertsSnapshot) {
+            knownSafetyAlertIds.addAll(alerts.map { it.id })
+            initializedSafetyAlertsSnapshot = true
+        } else {
+            val newlyArrived = alerts.filter {
+                it.id.isNotBlank() && it.id !in knownSafetyAlertIds && it.status == "ACTIVE"
+            }
+            if (newlyArrived.isNotEmpty()) {
+                newlyArrived.forEach { alert ->
+                    knownSafetyAlertIds.add(alert.id)
+                    ReportNotificationHelper.showNewSafetyAlertNotification(context, alert)
+                }
+                val latest = newlyArrived.first()
+                snackbarHostState.showSnackbar(
+                    "Botswana Safety Alert (${latest.locality}): Open Reports to review."
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel.isCeo, ceoCreatorsState) {
+        if (!viewModel.isCeo) return@LaunchedEffect
+        val creators = (ceoCreatorsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val prefs = context.getSharedPreferences("pgp_admin_prefs", Context.MODE_PRIVATE)
+        val prefsKey = "known_creator_uids_$currentUserId"
+        val seededKey = "known_creator_seeded_$currentUserId"
+        val isSeeded = prefs.getBoolean(seededKey, false)
+        val storedIds = prefs.getStringSet(prefsKey, emptySet())?.toMutableSet() ?: mutableSetOf()
+
+        if (!isSeeded) {
+            val allOtherIds = creators.map { it.userId }.filter { it.isNotBlank() && it != currentUserId }
+            prefs.edit()
+                .putStringSet(prefsKey, allOtherIds.toSet())
+                .putBoolean(seededKey, true)
+                .apply()
+        } else {
+            val newlyJoined = creators.filter {
+                it.userId.isNotBlank() && it.userId != currentUserId && it.userId !in storedIds
+            }
+            if (newlyJoined.isNotEmpty()) {
+                newlyJoined.forEach { newCreator ->
+                    storedIds.add(newCreator.userId)
+                    ReportNotificationHelper.showNewUserNotification(context, newCreator)
+                }
+                newUsersAlertCount += newlyJoined.size
+                prefs.edit().putStringSet(prefsKey, storedIds.toSet()).apply()
+                val latest = newlyJoined.first()
+                snackbarHostState.showSnackbar(
+                    if (newlyJoined.size == 1) {
+                        "New PGP User Joined: ${latest.displayName} (@${latest.handle}, ${latest.city})"
+                    } else {
+                        "${newlyJoined.size} New PGP Users Joined! Open Reports to view."
+                    }
+                )
+            }
+        }
+    }
+
     var showVerificationFlow by remember { mutableStateOf(false) }
+    var showEditProfile by remember { mutableStateOf(false) }
 
     LaunchedEffect(profileState) {
         val currentProfile = (profileState as? UiState.Success)?.data
@@ -215,13 +397,15 @@ private fun AuthenticatedPgpApp(
                 }
                 OmangVerificationScreen(
                     verificationState = verificationState,
-                    onSubmitVerification = { name, handle, phone, city, omangLast4, bracket, gConsent, gPhone, dpaConsent, prompt, omangBmp, selfieFrames, emulatorMode ->
+                    onSubmitVerification = { name, handle, phone, city, omangLast4, omangHash, bracket, gConsent, gPhone, dpaConsent, prompt, omangBmp, selfieFrames, emulatorMode ->
                         viewModel.verifyAndSaveIdentity(
                             displayName = name,
                             handle = handle,
                             phoneE164 = phone,
                             city = city,
                             omangLast4 = omangLast4,
+                            omangHash = omangHash,
+                            deviceHash = deviceHash,
                             ageBracket = bracket,
                             guardianConsent = gConsent,
                             guardianPhone = gPhone,
@@ -240,22 +424,59 @@ private fun AuthenticatedPgpApp(
                                 displayName = name,
                                 handle = handle,
                                 phoneDigits = phoneDigits,
-                                city = city
+                                city = city,
+                                deviceHash = deviceHash
                             )
                         }
                     },
                     skipButtonLabel = if (profile != null) "Back to App" else "Skip for Now",
+                    singleAccountConflictMessage = if (profile == null) singleAccountConflict else null,
+                    deleteAccountState = deleteAccountState,
+                    onDeleteAccount = { performAccountDeletion(profile) },
                     onSignOut = onSignOut
                 )
+            } else if (showEditProfile) {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    contentWindowInsets = WindowInsets.safeDrawing
+                ) { innerPadding ->
+                    EditProfileScreen(
+                        profile = profile,
+                        editProfileState = editProfileState,
+                        deleteAccountState = deleteAccountState,
+                        onSaveProfile = { name, handle, city, newPhoto, removePhoto, emulatorMode ->
+                            viewModel.updateUserProfile(
+                                displayName = name,
+                                handle = handle,
+                                city = city,
+                                newPhotoBitmap = newPhoto,
+                                removePhoto = removePhoto,
+                                emulatorPreviewMode = emulatorMode
+                            )
+                        },
+                        onDeleteAccount = { performAccountDeletion(profile) },
+                        onNavigateBack = {
+                            viewModel.resetEditProfileState()
+                            showEditProfile = false
+                        },
+                        modifier = Modifier.padding(innerPadding)
+                    )
+                }
             } else {
                 VerifiedMainShell(
                     profile = profile,
                     viewModel = viewModel,
                     snackbarHostState = snackbarHostState,
+                    newUsersAlertCount = newUsersAlertCount,
                     onOpenVerification = {
                         viewModel.resetVerificationState()
                         showVerificationFlow = true
                     },
+                    onEditProfile = {
+                        viewModel.resetEditProfileState()
+                        showEditProfile = true
+                    },
+                    onDeleteAccount = { performAccountDeletion(profile) },
                     onSignOut = onSignOut
                 )
             }
@@ -268,9 +489,13 @@ private fun VerifiedMainShell(
     profile: com.example.model.UserPrivateProfile,
     viewModel: PgpSocialViewModel,
     snackbarHostState: SnackbarHostState,
+    newUsersAlertCount: Int = 0,
     onOpenVerification: () -> Unit,
+    onEditProfile: () -> Unit,
+    onDeleteAccount: () -> Unit,
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: MainTab.FEED.route
@@ -281,30 +506,68 @@ private fun VerifiedMainShell(
     val selectedChatId by viewModel.selectedChatId.collectAsStateWithLifecycle()
     val activeMessagesState by viewModel.activeMessagesState.collectAsStateWithLifecycle()
     val walletSummary by viewModel.walletSummaryState.collectAsStateWithLifecycle()
+    val analyticsSummary by viewModel.analyticsSummaryState.collectAsStateWithLifecycle()
+    val myPostsState by viewModel.myPostsState.collectAsStateWithLifecycle()
     val payoutsState by viewModel.payoutsState.collectAsStateWithLifecycle()
     val publishState by viewModel.publishState.collectAsStateWithLifecycle()
+    val ceoReportsState by viewModel.ceoReportsState.collectAsStateWithLifecycle()
+    val mySubmittedReportsState by viewModel.mySubmittedReportsState.collectAsStateWithLifecycle()
+    val ceoCreatorsState by viewModel.ceoCreatorsState.collectAsStateWithLifecycle()
+    val ceoPostsMap by viewModel.ceoPostsMapState.collectAsStateWithLifecycle()
+    val safetyAlertsState by viewModel.safetyAlertsState.collectAsStateWithLifecycle()
+    val mySafetyCheckInState by viewModel.mySafetyCheckInState.collectAsStateWithLifecycle()
+    val ceoSafetyCheckInsState by viewModel.ceoSafetyCheckInsState.collectAsStateWithLifecycle()
+    val deleteAccountState by viewModel.deleteAccountState.collectAsStateWithLifecycle()
+
+    val safetyAlertsList = (safetyAlertsState as? UiState.Success)?.data.orEmpty()
+    val mySafetyCheckIn = (mySafetyCheckInState as? UiState.Success)?.data
+    val ceoAlertBadgeCount = if (viewModel.isCeo) {
+        val pendingReports = (ceoReportsState as? UiState.Success)?.data?.count {
+            it.status == "PENDING" || it.status.isBlank()
+        } ?: 0
+        val activeSafetyCount = safetyAlertsList.count { it.status == "ACTIVE" }
+        pendingReports + activeSafetyCount + newUsersAlertCount
+    } else 0
 
     val followsList = (followsState as? UiState.Success)?.data.orEmpty()
     val useNavigationRail = LocalConfiguration.current.screenWidthDp >= 600
+    val isSubLandingRoute = currentRoute == ROUTE_WALLET || currentRoute == ROUTE_ANALYTICS
+    val isProfileRoute = currentRoute == MainTab.PROFILE.route || isSubLandingRoute
 
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            if (!useNavigationRail) {
+            if (!useNavigationRail && !isSubLandingRoute) {
                 NavigationBar {
                     MainTab.entries.forEach { tab ->
+                        val selected = if (tab == MainTab.PROFILE) isProfileRoute else currentRoute == tab.route
                         NavigationBarItem(
-                            selected = currentRoute == tab.route,
+                            selected = selected,
                             onClick = {
+                                if (tab != MainTab.FEED && tab != MainTab.CAPTURE) {
+                                    ImportedMusicPlayerController.stop()
+                                }
                                 navController.navigate(tab.route) {
                                     popUpTo(MainTab.FEED.route) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
+                            icon = {
+                                if (tab == MainTab.REPORTS && ceoAlertBadgeCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge { Text(ceoAlertBadgeCount.toString()) }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            },
+                            label = { Text(tab.label, maxLines = 1) }
                         )
                     }
                 }
@@ -316,20 +579,36 @@ private fun VerifiedMainShell(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (useNavigationRail) {
+            if (useNavigationRail && !isSubLandingRoute) {
                 NavigationRail {
                     MainTab.entries.forEach { tab ->
+                        val selected = if (tab == MainTab.PROFILE) isProfileRoute else currentRoute == tab.route
                         NavigationRailItem(
-                            selected = currentRoute == tab.route,
+                            selected = selected,
                             onClick = {
+                                if (tab != MainTab.FEED && tab != MainTab.CAPTURE) {
+                                    ImportedMusicPlayerController.stop()
+                                }
                                 navController.navigate(tab.route) {
                                     popUpTo(MainTab.FEED.route) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
                                 }
                             },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
+                            icon = {
+                                if (tab == MainTab.REPORTS && ceoAlertBadgeCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge { Text(ceoAlertBadgeCount.toString()) }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.label)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            },
+                            label = { Text(tab.label, maxLines = 1) }
                         )
                     }
                 }
@@ -356,8 +635,19 @@ private fun VerifiedMainShell(
                                 }
                             }
                         },
-                        onBlockAndReport = { targetId, targetName, postId, category, details ->
-                            viewModel.blockAndReport(targetId, targetName, postId, category, details)
+                        onBlockAndReport = { targetId, targetName, postId, category, details, creatorHandle, contentType, textPreview, mediaFrameBase64 ->
+                            viewModel.blockAndReport(
+                                targetUserId = targetId,
+                                targetName = targetName,
+                                postId = postId,
+                                category = category,
+                                details = details,
+                                reportedCreatorName = targetName,
+                                reportedCreatorHandle = creatorHandle,
+                                reportedContentType = contentType,
+                                reportedTextPreview = textPreview,
+                                reportedMediaFrameBase64 = mediaFrameBase64
+                            )
                         },
                         onHideOwnPost = viewModel::hideOwnPost,
                         onOpenCapture = {
@@ -366,7 +656,21 @@ private fun VerifiedMainShell(
                                 launchSingleTop = true
                             }
                         },
-                        onOpenVerification = onOpenVerification
+                        onOpenVerification = onOpenVerification,
+                        isCeo = viewModel.isCeo,
+                        safetyAlerts = safetyAlertsList,
+                        onOpenSafetyHub = {
+                            navController.navigate(MainTab.REPORTS.route) {
+                                popUpTo(MainTab.FEED.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onOpenAnalytics = {
+                            navController.navigate(ROUTE_ANALYTICS) {
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
 
@@ -374,14 +678,35 @@ private fun VerifiedMainShell(
                     CameraStudioScreen(
                         profile = profile,
                         publishState = publishState,
-                        onModerateAndPublish = { caption, mediaType, groupRule, frames, emulatorMode ->
+                        onModerateAndPublish = { caption, mediaType, groupRule, frames, emulatorMode, capturedLocation, requestedSpecialty, durationSeconds, videoFilePath, music ->
                             viewModel.moderateAndPublishPost(
                                 profile = profile,
                                 caption = caption,
                                 mediaType = mediaType,
                                 groupVideoRuleEnabled = groupRule,
                                 capturedFrames = frames,
-                                emulatorPreviewMode = emulatorMode
+                                emulatorPreviewMode = emulatorMode,
+                                capturedLocation = capturedLocation,
+                                requestedSpecialty = requestedSpecialty,
+                                durationSeconds = durationSeconds,
+                                videoFilePath = videoFilePath,
+                                musicTrackTitle = music.title,
+                                musicArtist = music.artist,
+                                audioFilePath = music.localFilePath,
+                                audioFileExt = music.fileExt,
+                                audioMimeType = music.mimeType,
+                                musicVolumePercent = music.volumePercent,
+                                onPersistLocalClip = { postId ->
+                                    IdentityLockHelper.persistLocalClipFile(context, postId, videoFilePath)
+                                },
+                                onPersistLocalAudio = { postId ->
+                                    IdentityLockHelper.persistLocalAudioFile(
+                                        context,
+                                        postId,
+                                        music.localFilePath,
+                                        music.fileExt
+                                    )
+                                }
                             )
                         },
                         onResetState = viewModel::resetPublishState,
@@ -404,14 +729,124 @@ private fun VerifiedMainShell(
                         onSendMessage = { room, text ->
                             viewModel.sendMessage(room, profile.displayName, text)
                         },
-                        onBlockAndReport = { targetId, targetName, category, details ->
-                            viewModel.blockAndReport(targetId, targetName, null, category, details)
+                        onBlockAndReport = { targetId, targetName, category, details, textPreview ->
+                            viewModel.blockAndReport(
+                                targetUserId = targetId,
+                                targetName = targetName,
+                                postId = null,
+                                category = category,
+                                details = details,
+                                reportedCreatorName = targetName,
+                                reportedContentType = "CHAT_MESSAGE",
+                                reportedTextPreview = textPreview
+                            )
                         }
                     )
                 }
 
-                composable(MainTab.WALLET.route) {
-                    WalletAndProfileScreen(
+                composable(MainTab.REPORTS.route) {
+                    val visiblePostsMap = remember(viewModel.isCeo, ceoPostsMap, postsState) {
+                        if (viewModel.isCeo && ceoPostsMap.isNotEmpty()) {
+                            ceoPostsMap
+                        } else {
+                            (postsState as? UiState.Success)?.data?.associateBy { it.id }.orEmpty()
+                        }
+                    }
+                    ReportsAndSafetyLandingScreen(
+                        profile = profile,
+                        isCeo = viewModel.isCeo,
+                        ceoReportsState = ceoReportsState,
+                        mySubmittedReportsState = mySubmittedReportsState,
+                        ceoCreatorsState = ceoCreatorsState,
+                        ceoPostsMap = visiblePostsMap,
+                        mySafetyCheckIn = mySafetyCheckIn,
+                        safetyAlerts = safetyAlertsList,
+                        safetyAlertsState = safetyAlertsState,
+                        ceoSafetyCheckInsState = ceoSafetyCheckInsState,
+                        onRemoveReportedPost = { postId, reportId ->
+                            viewModel.removeReportedPostAsCeo(postId, reportId)
+                        },
+                        onHideReportedPost = { postId, reportId ->
+                            viewModel.hideReportedPostAsCeo(postId, reportId)
+                        },
+                        onDismissReport = { reportId ->
+                            viewModel.dismissReportAsCeo(reportId)
+                        },
+                        onRecordSafetyCheckIn = { location, enabled, status, note ->
+                            viewModel.recordSafetyCheckIn(
+                                profile = profile,
+                                location = location,
+                                trackingEnabled = enabled,
+                                status = status,
+                                emergencyNote = note
+                            )
+                        },
+                        onSubmitSafetyAlert = viewModel::submitSafetyAlert,
+                        onResolveSafetyAlert = viewModel::resolveSafetyAlert
+                    )
+                }
+
+                composable(MainTab.PROFILE.route) {
+                    ProfileLandingScreen(
+                        profile = profile,
+                        walletSummary = walletSummary,
+                        analyticsSummary = analyticsSummary,
+                        isCeo = viewModel.isCeo,
+                        deleteAccountState = deleteAccountState,
+                        onOpenVerification = onOpenVerification,
+                        onEditProfile = onEditProfile,
+                        onOpenAnalytics = {
+                            navController.navigate(ROUTE_ANALYTICS) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenWallet = {
+                            navController.navigate(ROUTE_WALLET) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenReportsHub = {
+                            navController.navigate(MainTab.REPORTS.route) {
+                                popUpTo(MainTab.FEED.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onSignOut = {
+                            ImportedMusicPlayerController.stop()
+                            onSignOut()
+                        },
+                        onDeleteAccount = onDeleteAccount
+                    )
+                }
+
+                composable(ROUTE_ANALYTICS) {
+                    AnalyticsLandingScreen(
+                        profile = profile,
+                        isCeo = viewModel.isCeo,
+                        summary = analyticsSummary,
+                        walletSummary = walletSummary,
+                        myPostsState = myPostsState,
+                        onOpenStudio = {
+                            navController.navigate(MainTab.CAPTURE.route) {
+                                popUpTo(MainTab.FEED.route) { saveState = true }
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenWallet = {
+                            navController.navigate(ROUTE_WALLET) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenVerification = onOpenVerification,
+                        onNavigateBack = {
+                            navController.popBackStack()
+                        }
+                    )
+                }
+
+                composable(ROUTE_WALLET) {
+                    WalletPayoutsScreen(
                         profile = profile,
                         walletSummary = walletSummary,
                         payoutsState = payoutsState,
@@ -424,8 +859,9 @@ private fun VerifiedMainShell(
                                 availableThebe = walletSummary.availableThebe
                             )
                         },
-                        onSignOut = onSignOut,
-                        onOpenVerification = onOpenVerification
+                        onNavigateBack = {
+                            navController.popBackStack()
+                        }
                     )
                 }
             }

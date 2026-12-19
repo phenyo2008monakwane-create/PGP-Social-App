@@ -11,11 +11,15 @@
         "phoneE164": { "type": "string" },
         "city": { "type": "string" },
         "omangLast4": { "type": "string" },
+        "omangHash": { "type": "string" },
         "ageBracket": { "type": "string", "enum": ["AGE_16_17", "AGE_18_PLUS"] },
         "guardianConsent": { "type": "boolean" },
         "guardianPhone": { "type": "string" },
         "dataProtectionConsent": { "type": "boolean" },
         "yellowBadge": { "type": "boolean" },
+        "ceoBadge": { "type": "boolean" },
+        "specialtyBadge": { "type": "string", "enum": ["COMEDIAN", "VLOGGER", "DANCER", "SINGER", "STORYTELLER"] },
+        "specialtyCounts": { "type": "object" },
         "faceSignatureSummary": { "type": "string" },
         "avatarBase64": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -47,6 +51,8 @@
         "handle": { "type": "string" },
         "city": { "type": "string" },
         "yellowBadge": { "type": "boolean" },
+        "ceoBadge": { "type": "boolean" },
+        "specialtyBadge": { "type": "string", "enum": ["COMEDIAN", "VLOGGER", "DANCER", "SINGER", "STORYTELLER"] },
         "discoverable": { "type": "boolean" },
         "avatarBase64": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -72,20 +78,33 @@
         "creatorName": { "type": "string" },
         "creatorHandle": { "type": "string" },
         "creatorBadge": { "type": "boolean" },
+        "ceoBadge": { "type": "boolean" },
+        "creatorSpecialtyBadge": { "type": "string", "enum": ["COMEDIAN", "VLOGGER", "DANCER", "SINGER", "STORYTELLER"] },
         "creatorAvatarBase64": { "type": "string" },
         "city": { "type": "string" },
+        "locationArea": { "type": "string" },
+        "locationVerified": { "type": "boolean" },
         "caption": { "type": "string" },
         "mediaType": { "type": "string", "enum": ["PHOTO", "VIDEO_CLIP"] },
+        "clipCategory": { "type": "string", "enum": ["COMEDIAN", "VLOGGER", "DANCER", "SINGER", "STORYTELLER", "GENERAL"] },
+        "durationSeconds": { "type": "integer" },
         "groupVideoRuleEnabled": { "type": "boolean" },
         "faceMatchScore": { "type": "integer" },
         "faceMatchNote": { "type": "string" },
         "moderationPassed": { "type": "boolean" },
         "status": { "type": "string", "enum": ["PUBLISHED", "HIDDEN"] },
         "mediaFrameBase64": { "type": "string" },
+        "videoClipBase64": { "type": "string" },
+        "videoChunkCount": { "type": "integer" },
+        "clipFramesBase64": { "type": "array" },
         "viewCount": { "type": "integer" },
         "baselineTarget": { "type": "integer" },
         "verifiedLikeCount": { "type": "integer" },
         "roundRobinSeed": { "type": "integer" },
+        "musicTrackId": { "type": "string" },
+        "musicTrackTitle": { "type": "string" },
+        "musicArtist": { "type": "string" },
+        "youtubeMusicUrl": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -188,6 +207,10 @@
         "postId": { "type": "string" },
         "category": { "type": "string" },
         "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "CONTENT_REMOVED", "CONTENT_HIDDEN", "DISMISSED"] },
+        "adminActionNote": { "type": "string" },
+        "reviewedByCeo": { "type": "boolean" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "targetUserId", "category", "details", "createdAt"]
@@ -221,6 +244,62 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "provider", "destinationPhone", "amountThebe", "guardianApproved", "status", "createdAt"]
+    },
+    "SafetyCheckIn": {
+      "title": "SafetyCheckIn",
+      "description": "Foreground Botswana safety location check-in for anti-trafficking & missing persons protection.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "city": { "type": "string" },
+        "locality": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "accuracyMeters": { "type": "integer" },
+        "trackingEnabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["SAFE_CHECKIN", "MISSING_ALERT", "TRAFFICKING_SOS"] },
+        "emergencyNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "displayName", "city", "locality", "latitude", "longitude",
+        "accuracyMeters", "trackingEnabled", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "SafetyAlert": {
+      "title": "SafetyAlert",
+      "description": "Missing person or anti-trafficking emergency alert with Botswana location coordinates.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "alertType": { "type": "string", "enum": ["MISSING_PERSON", "HUMAN_TRAFFICKING", "SAFETY_SOS"] },
+        "subjectName": { "type": "string" },
+        "city": { "type": "string" },
+        "locality": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "details": { "type": "string" },
+        "contactHint": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "RESOLVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reporterId", "alertType", "subjectName", "city", "locality",
+        "latitude", "longitude", "details", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "SingleAccountLock": {
+      "title": "SingleAccountLock",
+      "description": "Immutable uniqueness lock preventing duplicate accounts per Omang, phone number, or device.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "createdAt"]
     }
   },
   "firestore": {
@@ -267,6 +346,26 @@
     "/users/{userId}/payoutRequests/{requestId}": {
       "schema": { "$ref": "#/entities/PayoutRequest" },
       "description": "Mobile money withdrawal requests per creator."
+    },
+    "/safetyCheckIns/{userId}": {
+      "schema": { "$ref": "#/entities/SafetyCheckIn" },
+      "description": "Private foreground safety check-in coordinates per user (owner + CEO safety desk)."
+    },
+    "/safetyAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SafetyAlert" },
+      "description": "Botswana missing person alerts (community active) and trafficking/SOS alerts (reporter + CEO)."
+    },
+    "/identityLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SingleAccountLock" },
+      "description": "One-account-per-Omang immutable uniqueness lock."
+    },
+    "/phoneLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SingleAccountLock" },
+      "description": "One-account-per-Botswana-phone immutable uniqueness lock."
+    },
+    "/deviceLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/SingleAccountLock" },
+      "description": "One-account-per-device immutable uniqueness lock."
     }
   }
 }

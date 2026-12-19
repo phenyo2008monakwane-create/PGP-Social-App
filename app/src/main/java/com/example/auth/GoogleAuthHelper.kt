@@ -226,15 +226,58 @@ fun signOut(
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
-        withContext(NonCancellable) {
-            try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to clear credential state: ${e.message}")
-            } finally {
-                Firebase.auth.signOut()
-                onSignOutComplete()
-            }
+        clearCredentialSession(credentialManager)
+        onSignOutComplete()
+    }
+}
+
+suspend fun clearCredentialSession(credentialManager: CredentialManager) {
+    withContext(NonCancellable) {
+        try {
+            credentialManager.clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to clear credential state: ${e.message}")
+        } finally {
+            Firebase.auth.signOut()
         }
+    }
+}
+
+suspend fun reauthenticateWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager
+): Result<Unit> {
+    val user = Firebase.auth.currentUser
+        ?: return Result.failure(IllegalStateException("No signed-in user to re-authenticate."))
+    val activity = context.findActivity()
+        ?: return Result.failure(IllegalStateException("Unable to re-authenticate without an Activity context."))
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        return Result.failure(IllegalStateException("Google Sign-In configuration missing."))
+    }
+
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    return try {
+        val cred = credentialManager.getCredential(activity, request).credential
+        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("Unexpected credential type returned."))
+        }
+    } catch (e: GetCredentialCancellationException) {
+        Log.w(TAG, "Google re-authentication cancelled: ${e.message}")
+        Result.failure(IllegalStateException("Re-authentication cancelled."))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "Google re-authentication failed", e)
+        Result.failure(e)
     }
 }

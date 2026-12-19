@@ -190,7 +190,7 @@ test("Posts enforce creator ownership, filtered feed query, and atomic verified 
       .get()
   );
 
-  // Anti-farm earning event: pairIndex 1 & 2 succeed, pairIndex 3 fails
+  // Anti-farm earning event: pairIndex 1 & 2 succeed, pairIndex 3 fails, and old 10-thebe amount fails
   await assertSucceeds(
     bobDb.collection("creatorEarningEvents").doc(`2026-12-16_${ALICE_UID}_${BOB_UID}_1`).set({
       creatorId: ALICE_UID,
@@ -198,6 +198,17 @@ test("Posts enforce creator ownership, filtered feed query, and atomic verified 
       postId: "post_1",
       dateKey: "2026-12-16",
       pairIndex: 1,
+      amountThebe: 50,
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("creatorEarningEvents").doc(`2026-12-16_${ALICE_UID}_${BOB_UID}_2`).set({
+      creatorId: ALICE_UID,
+      likerId: BOB_UID,
+      postId: "post_1",
+      dateKey: "2026-12-16",
+      pairIndex: 2,
       amountThebe: 10,
       createdAt: pastDate(),
     })
@@ -209,7 +220,7 @@ test("Posts enforce creator ownership, filtered feed query, and atomic verified 
       postId: "post_1",
       dateKey: "2026-12-16",
       pairIndex: 3,
-      amountThebe: 10,
+      amountThebe: 50,
       createdAt: pastDate(),
     })
   );
@@ -318,3 +329,440 @@ test("Permanent follow cannot be deleted, chat blocks stop messages, and payouts
     })
   );
 });
+
+test("CEO badge cannot be spoofed and only CEO can list all moderation reports or hide reported posts", async () => {
+  const CEO_UID = "ceo_phenyo_001";
+  const ceoDb = testEnv
+    .authenticatedContext(CEO_UID, {
+      email: "phenyoyaonemonakwane@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@example.com",
+      email_verified: true,
+    })
+    .firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Non-CEO cannot spoof ceoBadge on user profile, creator card, or post
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validUserPayload(ALICE_UID),
+      ceoBadge: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("creators").doc(ALICE_UID).set({
+      ...validCreatorPayload(ALICE_UID, true),
+      ceoBadge: true,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("posts").doc("spoof_post").set({
+      ...validPostPayload(ALICE_UID),
+      ceoBadge: true,
+    })
+  );
+
+  // Valid regular user post
+  await assertSucceeds(aliceDb.collection("posts").doc("alice_post").set(validPostPayload(ALICE_UID)));
+
+  // CEO can set ceoBadge: true on own profile, creator card, and post
+  await assertSucceeds(
+    ceoDb.collection("users").doc(CEO_UID).set({
+      ...validUserPayload(CEO_UID),
+      ceoBadge: true,
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("creators").doc(CEO_UID).set({
+      ...validCreatorPayload(CEO_UID, true),
+      ceoBadge: true,
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("posts").doc("ceo_post").set({
+      ...validPostPayload(CEO_UID),
+      ceoBadge: true,
+    })
+  );
+
+  // Bob submits a moderation report against Alice's post
+  await assertSucceeds(
+    bobDb.collection("reports").doc("rep_1").set({
+      reporterId: BOB_UID,
+      targetUserId: ALICE_UID,
+      postId: "alice_post",
+      category: "Catfish / Screen Spoof",
+      details: "Looks like a screen photo.",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Regular user Alice cannot list reports filed by Bob; CEO CAN list all reports and all creators (new-user alerts)
+  await assertFails(aliceDb.collection("reports").get());
+  await assertSucceeds(ceoDb.collection("reports").get());
+  await assertSucceeds(ceoDb.collection("creators").get());
+
+  // Non-CEO Bob cannot hide Alice's post, whereas CEO can moderate and hide it
+  await assertFails(
+    bobDb.collection("posts").doc("alice_post").update({
+      status: "HIDDEN",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("posts").doc("alice_post").update({
+      status: "HIDDEN",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Safety check-ins and missing-person/anti-trafficking alerts enforce privacy and CEO access", async () => {
+  const CEO_UID = "ceo_phenyo_001";
+  const ceoDb = testEnv
+    .authenticatedContext(CEO_UID, {
+      email: "phenyoyaonemonakwane@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Alice logs a foreground safety check-in in Gaborone
+  await assertSucceeds(
+    aliceDb.collection("safetyCheckIns").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice M",
+      city: "Gaborone",
+      locality: "Block 8, Gaborone",
+      latitude: -24.6282,
+      longitude: 25.9231,
+      accuracyMeters: 35,
+      trackingEnabled: true,
+      status: "SAFE_CHECKIN",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Bob cannot read Alice's private check-in coordinates; Alice & CEO can
+  await assertFails(bobDb.collection("safetyCheckIns").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("safetyCheckIns").get());
+  await assertSucceeds(aliceDb.collection("safetyCheckIns").where("userId", "==", ALICE_UID).get());
+  await assertSucceeds(ceoDb.collection("safetyCheckIns").get());
+
+  // Alice submits a confidential human trafficking SOS tip AND a community missing person alert
+  await assertSucceeds(
+    aliceDb.collection("safetyAlerts").doc("tip_trafficking_1").set({
+      reporterId: ALICE_UID,
+      alertType: "HUMAN_TRAFFICKING",
+      subjectName: "White van at border gate",
+      city: "Lobatse",
+      locality: "Pioneer Border Post, Lobatse",
+      latitude: -25.2243,
+      longitude: 25.6773,
+      details: "Suspicious transport asking youths for IDs.",
+      status: "ACTIVE",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("safetyAlerts").doc("missing_1").set({
+      reporterId: ALICE_UID,
+      alertType: "MISSING_PERSON",
+      subjectName: "Kabo Kgosi (17)",
+      city: "Maun",
+      locality: "Boseja Ward, Maun",
+      latitude: -19.9833,
+      longitude: 23.4167,
+      details: "Last seen wearing blue school jersey near taxi rank.",
+      contactHint: "Botswana Police 999",
+      status: "ACTIVE",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+
+  // Bob CANNOT read confidential trafficking tips, CAN query active missing person alerts, CANNOT resolve Alice's alert
+  await assertFails(bobDb.collection("safetyAlerts").doc("tip_trafficking_1").get());
+  await assertFails(bobDb.collection("safetyAlerts").get());
+  await assertSucceeds(
+    bobDb.collection("safetyAlerts")
+      .where("alertType", "==", "MISSING_PERSON")
+      .where("status", "==", "ACTIVE")
+      .get()
+  );
+  await assertSucceeds(bobDb.collection("safetyAlerts").where("reporterId", "==", BOB_UID).get());
+  await assertFails(
+    bobDb.collection("safetyAlerts").doc("missing_1").update({
+      status: "RESOLVED",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // CEO can read all safety alerts and mark them resolved
+  await assertSucceeds(ceoDb.collection("safetyAlerts").get());
+  await assertSucceeds(
+    ceoDb.collection("safetyAlerts").doc("tip_trafficking_1").update({
+      status: "RESOLVED",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Single-account locks block duplicate accounts and creator specialty badges unlock cleanly", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const omangLockId = "a".repeat(64);
+  const phoneLockId = "26771234567";
+  const deviceLockId = "b".repeat(64);
+
+  // Alice claims Omang, phone, and device uniqueness locks
+  await assertSucceeds(
+    aliceDb.collection("identityLocks").doc(omangLockId).set({
+      ownerUid: ALICE_UID,
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("phoneLocks").doc(phoneLockId).set({
+      ownerUid: ALICE_UID,
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("deviceLocks").doc(deviceLockId).set({
+      ownerUid: ALICE_UID,
+      createdAt: pastDate(),
+    })
+  );
+
+  // Bob cannot list locks or overwrite Alice's Omang, phone, or device lock to create a 2nd account
+  await assertFails(bobDb.collection("identityLocks").get());
+  await assertFails(
+    bobDb.collection("identityLocks").doc(omangLockId).set({
+      ownerUid: BOB_UID,
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("phoneLocks").doc(phoneLockId).set({
+      ownerUid: BOB_UID,
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("deviceLocks").doc(deviceLockId).set({
+      ownerUid: BOB_UID,
+      createdAt: pastDate(),
+    })
+  );
+
+  // Alice updates specialty counts and earns DANCER badge after 5 matching clips
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      ...validUserPayload(ALICE_UID),
+      omangHash: omangLockId,
+      specialtyBadge: "DANCER",
+      specialtyCounts: { DANCER: 5 },
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("creators").doc(ALICE_UID).set({
+      ...validCreatorPayload(ALICE_UID, true),
+      specialtyBadge: "DANCER",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("dance_clip_5").set({
+      ...validPostPayload(ALICE_UID),
+      mediaType: "VIDEO_CLIP",
+      clipCategory: "DANCER",
+      creatorSpecialtyBadge: "DANCER",
+      durationSeconds: 18,
+      videoChunkCount: 1,
+      clipFramesBase64: ["data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/"],
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("dance_clip_5").collection("videoChunks").doc("0").set({
+      creatorId: ALICE_UID,
+      postId: "dance_clip_5",
+      chunkIndex: 0,
+      dataBase64: "AAAAIGZ0eXBpc29tAAACAGlzb21pc28y",
+      createdAt: pastDate(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("posts").doc("dance_clip_5").collection("videoChunks").doc("1").set({
+      creatorId: BOB_UID,
+      postId: "dance_clip_5",
+      chunkIndex: 1,
+      dataBase64: "AAAAIGZ0eXBpc29t",
+      createdAt: pastDate(),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("dance_clip_5").collection("videoChunks").get()
+  );
+
+  // Atomic batch: post + 6 chunks in one commit succeeds (matching PgpSocialRepository Batch 1)
+  const videoBatch = aliceDb.batch();
+  videoBatch.set(aliceDb.collection("posts").doc("dance_clip_batch"), {
+    ...validPostPayload(ALICE_UID),
+    mediaType: "VIDEO_CLIP",
+    clipCategory: "DANCER",
+    durationSeconds: 32,
+    videoChunkCount: 6,
+  });
+  for (let i = 0; i < 6; i++) {
+    videoBatch.set(
+      aliceDb.collection("posts").doc("dance_clip_batch").collection("videoChunks").doc(String(i)),
+      {
+        creatorId: ALICE_UID,
+        postId: "dance_clip_batch",
+        chunkIndex: i,
+        dataBase64: "AAAAIGZ0eXBpc29tAAACAGlzb21pc28y",
+        createdAt: pastDate(),
+      }
+    );
+  }
+  await assertSucceeds(videoBatch.commit());
+});
+
+test("Posts allow Botswana & YouTube Music metadata, CEO moderates & removes reported content, and owners can permanently delete accounts", async () => {
+  const CEO_UID = "ceo_phenyo_001";
+  const ceoDb = testEnv
+    .authenticatedContext(CEO_UID, {
+      email: "phenyoyaonemonakwane@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const omangLockId = "c".repeat(64);
+  const phoneLockId = "26771234567";
+  const deviceLockId = "d".repeat(64);
+
+  // Alice sets up profile, creator card, safety check-in, and uniqueness locks
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID)));
+  await assertSucceeds(aliceDb.collection("creators").doc(ALICE_UID).set(validCreatorPayload(ALICE_UID, true)));
+  await assertSucceeds(
+    aliceDb.collection("safetyCheckIns").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice M",
+      city: "Gaborone",
+      locality: "Main Mall, Gaborone",
+      latitude: -24.6581,
+      longitude: 25.9122,
+      accuracyMeters: 25,
+      trackingEnabled: true,
+      status: "SAFE_CHECKIN",
+      createdAt: pastDate(),
+      updatedAt: pastDate(),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("identityLocks").doc(omangLockId).set({ ownerUid: ALICE_UID, createdAt: pastDate() }));
+  await assertSucceeds(aliceDb.collection("phoneLocks").doc(phoneLockId).set({ ownerUid: ALICE_UID, createdAt: pastDate() }));
+  await assertSucceeds(aliceDb.collection("deviceLocks").doc(deviceLockId).set({ ownerUid: ALICE_UID, createdAt: pastDate() }));
+
+  // Alice publishes a musical photo AND a musical video clip
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("photo_music_1").set({
+      ...validPostPayload(ALICE_UID),
+      mediaType: "PHOTO",
+      musicTrackId: "bw_gabs_amapiano",
+      musicTrackTitle: "Gaborone Amapiano (Log Drum)",
+      musicArtist: "PGP Botswana Studio",
+      youtubeMusicUrl: "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("video_music_1").set({
+      ...validPostPayload(ALICE_UID),
+      mediaType: "VIDEO_CLIP",
+      clipCategory: "DANCER",
+      durationSeconds: 15,
+      videoChunkCount: 1,
+      musicTrackId: "bw_borankana_folk",
+      musicTrackTitle: "Kalahari Borankana Folk",
+      musicArtist: "Botswana Heritage Rhythm",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("video_music_1").collection("videoChunks").doc("0").set({
+      creatorId: ALICE_UID,
+      postId: "video_music_1",
+      chunkIndex: 0,
+      dataBase64: "AAAAIGZ0eXBpc29tAAACAGlzb21pc28y",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Bob reports video_music_1 with archived violation content snapshot
+  await assertSucceeds(
+    bobDb.collection("reports").doc("rep_music_1").set({
+      reporterId: BOB_UID,
+      targetUserId: ALICE_UID,
+      postId: "video_music_1",
+      category: "Safety Violation",
+      details: "Needs CEO review.",
+      reportedCreatorName: "Thabo Modise",
+      reportedCreatorHandle: "thabo_bw",
+      reportedContentType: "POST_VIDEO",
+      reportedTextPreview: "Dumela from Main Mall!",
+      reportedMediaFrameBase64: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/",
+      status: "PENDING",
+      createdAt: pastDate(),
+    })
+  );
+
+  // Bob can query his own submitted reports, cannot update report resolution, and cannot delete Alice's post
+  await assertSucceeds(bobDb.collection("reports").where("reporterId", "==", BOB_UID).get());
+  await assertFails(
+    bobDb.collection("reports").doc("rep_music_1").update({
+      status: "CONTENT_REMOVED",
+      reviewedByCeo: true,
+      reviewedAt: pastDate(500),
+    })
+  );
+  await assertFails(bobDb.collection("posts").doc("video_music_1").delete());
+
+  // CEO previews reported post, deletes chunk + post, and marks report CONTENT_REMOVED
+  await assertSucceeds(ceoDb.collection("posts").doc("video_music_1").get());
+  await assertSucceeds(ceoDb.collection("posts").doc("video_music_1").collection("videoChunks").doc("0").delete());
+  await assertSucceeds(ceoDb.collection("posts").doc("video_music_1").delete());
+  await assertSucceeds(
+    ceoDb.collection("reports").doc("rep_music_1").update({
+      status: "CONTENT_REMOVED",
+      adminActionNote: "Removed permanently by CEO moderation.",
+      reviewedByCeo: true,
+      reviewedAt: pastDate(500),
+    })
+  );
+
+  // Bob cannot delete Alice's account records or uniqueness locks
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(bobDb.collection("creators").doc(ALICE_UID).delete());
+  await assertFails(bobDb.collection("safetyCheckIns").doc(ALICE_UID).delete());
+  await assertFails(bobDb.collection("identityLocks").doc(omangLockId).delete());
+
+  // Alice CAN permanently delete her own posts, profile, creator card, check-in, and locks
+  await assertSucceeds(aliceDb.collection("posts").doc("photo_music_1").delete());
+  await assertSucceeds(aliceDb.collection("safetyCheckIns").doc(ALICE_UID).delete());
+  await assertSucceeds(aliceDb.collection("creators").doc(ALICE_UID).delete());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertSucceeds(aliceDb.collection("identityLocks").doc(omangLockId).delete());
+  await assertSucceeds(aliceDb.collection("phoneLocks").doc(phoneLockId).delete());
+  await assertSucceeds(aliceDb.collection("deviceLocks").doc(deviceLockId).delete());
+});
+
+
+

@@ -202,7 +202,7 @@
       </a>
 
       <div id="apk-status" class="meta-row">
-        Android 7.0+ (SDK 24+) &bull; Package: com.aistudio.pgpsocial.bwkgtq
+        v2.6 (Build 8) &bull; Android 7.0+ (SDK 24+) &bull; Package: com.aistudio.pgpsocial.bwkgtq
       </div>
     </section>
 
@@ -218,10 +218,10 @@
     <section class="card">
       <h2>Core Features</h2>
       <ul class="features">
-        <li><span class="dot">&#9733;</span><span><strong>Camera-Only Capture:</strong> Gallery uploads disabled at the OS level, with live photo &amp; 3s clip checks.</span></li>
+        <li><span class="dot">&#9733;</span><span><strong>Camera-Only Capture &amp; Device Music:</strong> Gallery uploads disabled at the OS level, exact recorded video audio playback, and import music from your device to play along on posts.</span></li>
         <li><span class="dot">&#9733;</span><span><strong>Omang + Liveness Badge:</strong> Verify with your 16+ Omang &amp; live selfie, or tap <em>Skip for Now</em> to browse first.</span></li>
         <li><span class="dot">&#9733;</span><span><strong>Fair Discovery &amp; Dumela Chat:</strong> Round-robin feed for 100 baseline views and instant icebreakers on follow.</span></li>
-        <li><span class="dot">&#9733;</span><span><strong>Pula Creator Wallet:</strong> Earn P0.10 per verified like (P100/day cap) with P20 minimum payout to Orange Money, MyZaka, or Smega.</span></li>
+        <li><span class="dot">&#9733;</span><span><strong>Pula Creator Wallet &amp; Analytics:</strong> Earn P0.50 per verified like (P100/day cap) with P20 minimum payout to Orange Money, MyZaka, or Smega, plus a Creator Analytics dashboard.</span></li>
       </ul>
     </section>
 
@@ -235,7 +235,7 @@
         const res = await fetch('./PGP-Social.apk', { method: 'HEAD' });
         const statusEl = document.getElementById('apk-status');
         if (res.ok) {
-          statusEl.textContent = 'APK ready for direct download \u2022 Android 7.0+ (SDK 24+)';
+          statusEl.textContent = 'v2.6 (Build 8) APK ready for direct download \u2022 Android 7.0+ (SDK 24+)';
         } else {
           statusEl.textContent = 'APK build still finishing or failed \u2014 tap Check Build Status above.';
         }

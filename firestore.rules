@@ -12,6 +12,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isCeo() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'phenyoyaonemonakwane@gmail.com' &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -36,12 +44,16 @@ service cloud.firestore {
              data.phoneE164 is string && data.phoneE164.matches('^\\+267[0-9]{7,8}$') &&
              data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
              data.omangLast4 is string && data.omangLast4.matches('^[0-9]{4}$') &&
+             (!('omangHash' in data) || (data.omangHash is string && data.omangHash.size() == 64)) &&
              data.ageBracket in ['AGE_16_17', 'AGE_18_PLUS'] &&
              data.guardianConsent is bool &&
              (data.ageBracket != 'AGE_16_17' || data.guardianConsent == true) &&
              (!('guardianPhone' in data) || (data.guardianPhone is string && data.guardianPhone.size() <= 20)) &&
              data.dataProtectionConsent == true &&
              data.yellowBadge is bool &&
+             (!('ceoBadge' in data) || (data.ceoBadge is bool && (data.ceoBadge == false || isCeo()))) &&
+             (!('specialtyBadge' in data) || data.specialtyBadge in ['COMEDIAN', 'VLOGGER', 'DANCER', 'SINGER', 'STORYTELLER']) &&
+             (!('specialtyCounts' in data) || (data.specialtyCounts is map && data.specialtyCounts.keys().hasOnly(['COMEDIAN', 'VLOGGER', 'DANCER', 'SINGER', 'STORYTELLER']))) &&
              data.faceSignatureSummary is string && data.faceSignatureSummary.size() >= 1 && data.faceSignatureSummary.size() <= 600 &&
              (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 300000)) &&
              isValidTimestamp(data.createdAt) &&
@@ -54,6 +66,8 @@ service cloud.firestore {
              data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 &&
              data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
              data.yellowBadge is bool &&
+             (!('ceoBadge' in data) || (data.ceoBadge is bool && (data.ceoBadge == false || isCeo()))) &&
+             (!('specialtyBadge' in data) || data.specialtyBadge in ['COMEDIAN', 'VLOGGER', 'DANCER', 'SINGER', 'STORYTELLER']) &&
              data.discoverable is bool &&
              (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 300000)) &&
              isValidTimestamp(data.createdAt) &&
@@ -65,20 +79,37 @@ service cloud.firestore {
              data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 50 &&
              data.creatorHandle is string && data.creatorHandle.size() >= 2 && data.creatorHandle.size() <= 32 &&
              data.creatorBadge is bool &&
+             (!('ceoBadge' in data) || (data.ceoBadge is bool && (data.ceoBadge == false || isCeo()))) &&
+             (!('creatorSpecialtyBadge' in data) || data.creatorSpecialtyBadge in ['COMEDIAN', 'VLOGGER', 'DANCER', 'SINGER', 'STORYTELLER']) &&
              (!('creatorAvatarBase64' in data) || (data.creatorAvatarBase64 is string && data.creatorAvatarBase64.size() <= 300000)) &&
              data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
+             (!('locationArea' in data) || (data.locationArea is string && data.locationArea.size() <= 80)) &&
+             (!('locationVerified' in data) || data.locationVerified is bool) &&
              data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 400 &&
              data.mediaType in ['PHOTO', 'VIDEO_CLIP'] &&
+             (!('clipCategory' in data) || data.clipCategory in ['COMEDIAN', 'VLOGGER', 'DANCER', 'SINGER', 'STORYTELLER', 'GENERAL']) &&
+             (!('durationSeconds' in data) || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 300)) &&
              data.groupVideoRuleEnabled is bool &&
              data.faceMatchScore is int && data.faceMatchScore >= 0 && data.faceMatchScore <= 100 &&
              data.faceMatchNote is string && data.faceMatchNote.size() >= 1 && data.faceMatchNote.size() <= 300 &&
              data.moderationPassed is bool &&
              data.status in ['PUBLISHED', 'HIDDEN'] &&
              data.mediaFrameBase64 is string && data.mediaFrameBase64.size() >= 10 && data.mediaFrameBase64.size() <= 450000 &&
+             (!('videoClipBase64' in data) || (data.videoClipBase64 is string && data.videoClipBase64.size() <= 520000)) &&
+             (!('videoChunkCount' in data) || (data.videoChunkCount is int && data.videoChunkCount >= 0 && data.videoChunkCount <= 60)) &&
+             (!('clipFramesBase64' in data) || (data.clipFramesBase64 is list && data.clipFramesBase64.size() <= 16)) &&
              data.viewCount is int && data.viewCount >= 0 &&
              data.baselineTarget is int && data.baselineTarget >= 1 && data.baselineTarget <= 1000 &&
              data.verifiedLikeCount is int && data.verifiedLikeCount >= 0 &&
              data.roundRobinSeed is int && data.roundRobinSeed >= 0 &&
+             (!('musicTrackId' in data) || (data.musicTrackId is string && data.musicTrackId.size() <= 80)) &&
+             (!('musicTrackTitle' in data) || (data.musicTrackTitle is string && data.musicTrackTitle.size() <= 120)) &&
+             (!('musicArtist' in data) || (data.musicArtist is string && data.musicArtist.size() <= 100)) &&
+             (!('youtubeMusicUrl' in data) || (data.youtubeMusicUrl is string && data.youtubeMusicUrl.size() <= 300)) &&
+             (!('audioChunkCount' in data) || (data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 40)) &&
+             (!('audioFileExt' in data) || (data.audioFileExt is string && data.audioFileExt.size() <= 8)) &&
+             (!('audioMimeType' in data) || (data.audioMimeType is string && data.audioMimeType.size() <= 80)) &&
+             (!('musicVolumePercent' in data) || (data.musicVolumePercent is int && data.musicVolumePercent >= 0 && data.musicVolumePercent <= 100)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -136,6 +167,15 @@ service cloud.firestore {
              (!('postId' in data) || (data.postId is string && data.postId.size() <= 128)) &&
              data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
              data.details is string && data.details.size() >= 2 && data.details.size() <= 400 &&
+             (!('reportedCreatorName' in data) || (data.reportedCreatorName is string && data.reportedCreatorName.size() <= 60)) &&
+             (!('reportedCreatorHandle' in data) || (data.reportedCreatorHandle is string && data.reportedCreatorHandle.size() <= 40)) &&
+             (!('reportedContentType' in data) || (data.reportedContentType is string && data.reportedContentType.size() <= 32)) &&
+             (!('reportedTextPreview' in data) || (data.reportedTextPreview is string && data.reportedTextPreview.size() <= 600)) &&
+             (!('reportedMediaFrameBase64' in data) || (data.reportedMediaFrameBase64 is string && data.reportedMediaFrameBase64.size() <= 250000)) &&
+             (!('status' in data) || data.status in ['PENDING', 'CONTENT_REMOVED', 'CONTENT_HIDDEN', 'DISMISSED']) &&
+             (!('adminActionNote' in data) || (data.adminActionNote is string && data.adminActionNote.size() <= 240)) &&
+             (!('reviewedByCeo' in data) || data.reviewedByCeo is bool) &&
+             (!('reviewedAt' in data) || isValidTimestamp(data.reviewedAt)) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -146,7 +186,7 @@ service cloud.firestore {
              data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
              data.dateKey is string && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
              data.pairIndex is int && data.pairIndex >= 1 && data.pairIndex <= 2 &&
-             data.amountThebe is int && data.amountThebe == 10 &&
+             data.amountThebe is int && data.amountThebe == 50 &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -158,6 +198,36 @@ service cloud.firestore {
              data.guardianApproved is bool &&
              data.status in ['PENDING_SETTLEMENT', 'SETTLED'] &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSafetyCheckIn(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 50 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
+             data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 120 &&
+             (data.latitude is float || data.latitude is int) && data.latitude >= -90 && data.latitude <= 90 &&
+             (data.longitude is float || data.longitude is int) && data.longitude >= -180 && data.longitude <= 180 &&
+             data.accuracyMeters is int && data.accuracyMeters >= 0 && data.accuracyMeters <= 50000 &&
+             data.trackingEnabled is bool &&
+             data.status in ['SAFE_CHECKIN', 'MISSING_ALERT', 'TRAFFICKING_SOS'] &&
+             (!('emergencyNote' in data) || (data.emergencyNote is string && data.emergencyNote.size() <= 300)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSafetyAlert(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.alertType in ['MISSING_PERSON', 'HUMAN_TRAFFICKING', 'SAFETY_SOS'] &&
+             data.subjectName is string && data.subjectName.size() >= 2 && data.subjectName.size() <= 80 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 40 &&
+             data.locality is string && data.locality.size() >= 2 && data.locality.size() <= 120 &&
+             (data.latitude is float || data.latitude is int) && data.latitude >= -90 && data.latitude <= 90 &&
+             (data.longitude is float || data.longitude is int) && data.longitude >= -180 && data.longitude <= 180 &&
+             data.details is string && data.details.size() >= 2 && data.details.size() <= 500 &&
+             (!('contactHint' in data) || (data.contactHint is string && data.contactHint.size() <= 120)) &&
+             data.status in ['ACTIVE', 'RESOLVED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
     }
 
     // --- COLLECTION RULES ---
@@ -178,9 +248,10 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'handle', 'phoneE164', 'city',
-                         'omangLast4', 'ageBracket', 'guardianConsent', 'guardianPhone',
-                         'dataProtectionConsent', 'yellowBadge', 'faceSignatureSummary',
-                         'avatarBase64', 'createdAt', 'updatedAt'
+                         'omangLast4', 'omangHash', 'ageBracket', 'guardianConsent', 'guardianPhone',
+                         'dataProtectionConsent', 'yellowBadge', 'ceoBadge',
+                         'specialtyBadge', 'specialtyCounts',
+                         'faceSignatureSummary', 'avatarBase64', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserPrivateProfile(incoming());
 
@@ -191,13 +262,14 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'handle', 'phoneE164', 'city', 'omangLast4',
+                         'displayName', 'handle', 'phoneE164', 'city', 'omangLast4', 'omangHash',
                          'ageBracket', 'guardianConsent', 'guardianPhone',
-                         'dataProtectionConsent', 'yellowBadge', 'faceSignatureSummary',
-                         'avatarBase64', 'updatedAt'
+                         'dataProtectionConsent', 'yellowBadge', 'ceoBadge',
+                         'specialtyBadge', 'specialtyCounts',
+                         'faceSignatureSummary', 'avatarBase64', 'updatedAt'
                        ]);
 
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
       // Payout Requests Subcollection (Owner-Only, Immutable Financial Audit Log)
       match /payoutRequests/{requestId} {
@@ -226,7 +298,7 @@ service cloud.firestore {
     // 2. Public Creator Profiles (Zero PII)
     match /creators/{creatorId} {
       allow get: if isSignedIn() && isValidId(creatorId);
-      allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (existing().discoverable == true || existing().userId == request.auth.uid || isCeo());
 
       allow create: if isSignedIn() &&
                        isValidId(creatorId) &&
@@ -238,8 +310,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'handle', 'city',
-                         'yellowBadge', 'discoverable', 'avatarBase64',
-                         'createdAt', 'updatedAt'
+                         'yellowBadge', 'ceoBadge', 'specialtyBadge',
+                         'discoverable', 'avatarBase64', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidCreatorPublicProfile(incoming());
 
@@ -250,20 +322,21 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'handle', 'city', 'yellowBadge',
-                         'discoverable', 'avatarBase64', 'updatedAt'
+                         'displayName', 'handle', 'city', 'yellowBadge', 'ceoBadge',
+                         'specialtyBadge', 'discoverable', 'avatarBase64', 'updatedAt'
                        ]);
 
-      allow delete: if false;
+      allow delete: if isSignedIn() && isValidId(creatorId) && request.auth.uid == creatorId;
     }
 
     // 3. Posts & Verified Likes
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
-                    (existing().status == 'PUBLISHED' || existing().creatorId == request.auth.uid);
+                    (existing().status == 'PUBLISHED' || existing().creatorId == request.auth.uid || isCeo());
       allow list: if isSignedIn() &&
                      ((existing().status == 'PUBLISHED' && existing().moderationPassed == true) ||
-                      existing().creatorId == request.auth.uid);
+                      existing().creatorId == request.auth.uid ||
+                      isCeo());
 
       allow create: if isSignedIn() &&
                        isValidId(postId) &&
@@ -280,10 +353,14 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'creatorId', 'creatorName', 'creatorHandle', 'creatorBadge',
-                         'creatorAvatarBase64', 'city', 'caption', 'mediaType',
-                         'groupVideoRuleEnabled', 'faceMatchScore', 'faceMatchNote',
-                         'moderationPassed', 'status', 'mediaFrameBase64', 'viewCount',
-                         'baselineTarget', 'verifiedLikeCount', 'roundRobinSeed',
+                         'ceoBadge', 'creatorSpecialtyBadge', 'creatorAvatarBase64', 'city',
+                         'locationArea', 'locationVerified', 'caption', 'mediaType',
+                         'clipCategory', 'durationSeconds', 'groupVideoRuleEnabled',
+                         'faceMatchScore', 'faceMatchNote', 'moderationPassed',
+                         'status', 'mediaFrameBase64', 'videoClipBase64', 'videoChunkCount', 'clipFramesBase64',
+                         'viewCount', 'baselineTarget', 'verifiedLikeCount', 'roundRobinSeed',
+                         'musicTrackId', 'musicTrackTitle', 'musicArtist', 'youtubeMusicUrl',
+                         'audioChunkCount', 'audioFileExt', 'audioMimeType', 'musicVolumePercent',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidPost(incoming());
@@ -304,10 +381,15 @@ service cloud.firestore {
                          (existing().status == 'PUBLISHED' &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['verifiedLikeCount', 'updatedAt']) &&
                           incoming().verifiedLikeCount == existing().verifiedLikeCount + 1 &&
-                          existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+                          existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))) ||
+                         // Action 4: CEO moderates by hiding reported post
+                         (isCeo() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                          incoming().status == 'HIDDEN')
                        );
 
-      allow delete: if isSignedIn() && isValidId(postId) && existing().creatorId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(postId) &&
+                       (existing().creatorId == request.auth.uid || isCeo());
 
       match /likes/{likerId} {
         allow get: if isSignedIn() && isValidId(postId) && isValidId(likerId) && request.auth.uid == likerId;
@@ -326,6 +408,68 @@ service cloud.firestore {
                          get(/databases/$(database)/documents/creators/$(request.auth.uid)).data.yellowBadge == true;
 
         allow update, delete: if false;
+      }
+
+      match /videoChunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(chunkId) &&
+                       (get(/databases/$(database)/documents/posts/$(postId)).data.status == 'PUBLISHED' ||
+                        get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid ||
+                        isCeo());
+        allow list: if isSignedIn() && isValidId(postId) &&
+                        (get(/databases/$(database)/documents/posts/$(postId)).data.status == 'PUBLISHED' ||
+                         get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid ||
+                         isCeo());
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(chunkId) &&
+                         incoming().creatorId == request.auth.uid &&
+                         incoming().postId == postId &&
+                         getAfter(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid &&
+                         incoming().chunkIndex is int &&
+                         incoming().chunkIndex >= 0 &&
+                         incoming().chunkIndex < 60 &&
+                         incoming().dataBase64 is string &&
+                         incoming().dataBase64.size() >= 1 &&
+                         incoming().dataBase64.size() <= 520000 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         incoming().keys().hasAll(['creatorId', 'postId', 'chunkIndex', 'dataBase64', 'createdAt']) &&
+                         incoming().keys().hasOnly(['creatorId', 'postId', 'chunkIndex', 'dataBase64', 'createdAt']);
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(chunkId) &&
+                         (get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid || isCeo());
+      }
+
+      match /audioChunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(chunkId) &&
+                       (get(/databases/$(database)/documents/posts/$(postId)).data.status == 'PUBLISHED' ||
+                        get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid ||
+                        isCeo());
+        allow list: if isSignedIn() && isValidId(postId) &&
+                        (get(/databases/$(database)/documents/posts/$(postId)).data.status == 'PUBLISHED' ||
+                         get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid ||
+                         isCeo());
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(chunkId) &&
+                         incoming().creatorId == request.auth.uid &&
+                         incoming().postId == postId &&
+                         getAfter(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid &&
+                         incoming().chunkIndex is int &&
+                         incoming().chunkIndex >= 0 &&
+                         incoming().chunkIndex < 40 &&
+                         incoming().dataBase64 is string &&
+                         incoming().dataBase64.size() >= 1 &&
+                         incoming().dataBase64.size() <= 520000 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         incoming().keys().hasAll(['creatorId', 'postId', 'chunkIndex', 'dataBase64', 'createdAt']) &&
+                         incoming().keys().hasOnly(['creatorId', 'postId', 'chunkIndex', 'dataBase64', 'createdAt']);
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(chunkId) &&
+                         (get(/databases/$(database)/documents/posts/$(postId)).data.creatorId == request.auth.uid || isCeo());
       }
     }
 
@@ -423,17 +567,31 @@ service cloud.firestore {
 
     // 7. Moderation Reports
     match /reports/{reportId} {
-      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
-      allow list: if isSignedIn() && existing().reporterId == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(reportId) && (existing().reporterId == request.auth.uid || isCeo());
+      allow list: if isSignedIn() && (existing().reporterId == request.auth.uid || isCeo());
 
       allow create: if isSignedIn() &&
                        isValidId(reportId) &&
                        incoming().reporterId == request.auth.uid &&
+                       (!('status' in incoming()) || incoming().status == 'PENDING') &&
                        incoming().keys().hasAll(['reporterId', 'targetUserId', 'category', 'details', 'createdAt']) &&
-                       incoming().keys().hasOnly(['reporterId', 'targetUserId', 'postId', 'category', 'details', 'createdAt']) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'targetUserId', 'postId', 'category', 'details',
+                         'reportedCreatorName', 'reportedCreatorHandle', 'reportedContentType',
+                         'reportedTextPreview', 'reportedMediaFrameBase64',
+                         'status', 'createdAt'
+                       ]) &&
                        isValidReport(incoming());
 
-      allow update, delete: if false;
+      allow update: if isCeo() &&
+                       isValidId(reportId) &&
+                       isValidReport(incoming()) &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().targetUserId == existing().targetUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminActionNote', 'reviewedByCeo', 'reviewedAt']);
+
+      allow delete: if false;
     }
 
     // 8. Creator Earning Events (Anti-Farm Max 2 Paid Likes Per Liker-Creator Pair Per Day)
@@ -457,6 +615,126 @@ service cloud.firestore {
                        get(/databases/$(database)/documents/creators/$(request.auth.uid)).data.yellowBadge == true;
 
       allow update, delete: if false;
+    }
+
+    // 9. Botswana Anti-Trafficking & Missing Persons Safety Check-Ins
+    match /safetyCheckIns/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isCeo());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isCeo());
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'city', 'locality',
+                         'latitude', 'longitude', 'accuracyMeters',
+                         'trackingEnabled', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'city', 'locality',
+                         'latitude', 'longitude', 'accuracyMeters',
+                         'trackingEnabled', 'status', 'emergencyNote',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSafetyCheckIn(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidSafetyCheckIn(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'city', 'locality',
+                         'latitude', 'longitude', 'accuracyMeters',
+                         'trackingEnabled', 'status', 'emergencyNote', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 10. Botswana Missing Persons & Human Trafficking Safety Alerts
+    match /safetyAlerts/{alertId} {
+      allow get: if isSignedIn() && isValidId(alertId) && (
+        existing().reporterId == request.auth.uid ||
+        isCeo() ||
+        (existing().alertType == 'MISSING_PERSON' && existing().status == 'ACTIVE')
+      );
+      allow list: if isSignedIn() && (
+        existing().reporterId == request.auth.uid ||
+        isCeo() ||
+        (existing().alertType == 'MISSING_PERSON' && existing().status == 'ACTIVE')
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll([
+                         'reporterId', 'alertType', 'subjectName', 'city',
+                         'locality', 'latitude', 'longitude', 'details',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'alertType', 'subjectName', 'city',
+                         'locality', 'latitude', 'longitude', 'details',
+                         'contactHint', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSafetyAlert(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       (existing().reporterId == request.auth.uid || isCeo()) &&
+                       isValidSafetyAlert(incoming()) &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // 11. Single-Account Uniqueness Locks (One Account Per Omang, Phone, Device)
+    match /identityLocks/{lockId} {
+      allow get: if isSignedIn() && isValidId(lockId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(lockId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'createdAt']) &&
+                       incoming().ownerUid is string &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(lockId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /phoneLocks/{lockId} {
+      allow get: if isSignedIn() && isValidId(lockId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(lockId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'createdAt']) &&
+                       incoming().ownerUid is string &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(lockId) && existing().ownerUid == request.auth.uid;
+    }
+
+    match /deviceLocks/{lockId} {
+      allow get: if isSignedIn() && isValidId(lockId);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidId(lockId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'createdAt']) &&
+                       incoming().ownerUid is string &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(lockId) && existing().ownerUid == request.auth.uid;
     }
   }
 }

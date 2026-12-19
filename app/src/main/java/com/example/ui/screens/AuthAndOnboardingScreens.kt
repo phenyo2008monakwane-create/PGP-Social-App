@@ -26,15 +26,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,6 +73,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -73,12 +82,16 @@ import com.example.R
 import com.example.auth.GoogleSignInButton
 import com.example.model.AgeBracket
 import com.example.ui.components.LiveCameraCaptureBox
+import com.example.ui.components.ProfileIdentityBadges
 import com.example.ui.theme.BotswanaSkyBlue
 import com.example.ui.theme.BotswanaSkyDeep
 import com.example.ui.theme.PgpBadgeInk
 import com.example.ui.theme.PgpBadgeYellow
+import com.example.ui.theme.SafetyCrimson
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.DeviceEnvironment
+import com.example.util.IdentityLockHelper
+import com.example.viewmodel.DeleteAccountState
 import com.example.viewmodel.VerificationActionState
 
 @Composable
@@ -281,6 +294,7 @@ fun OmangVerificationScreen(
         phoneE164: String,
         city: String,
         omangLast4: String,
+        omangHash: String,
         ageBracket: AgeBracket,
         guardianConsent: Boolean,
         guardianPhone: String?,
@@ -297,11 +311,118 @@ fun OmangVerificationScreen(
         city: String
     ) -> Unit,
     skipButtonLabel: String = "Skip for Now",
+    singleAccountConflictMessage: String? = null,
+    deleteAccountState: DeleteAccountState = DeleteAccountState.Idle,
+    onDeleteAccount: (() -> Unit)? = null,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    val isDeleting = deleteAccountState is DeleteAccountState.Deleting
+    if (!singleAccountConflictMessage.isNullOrBlank()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .border(1.5.dp, MaterialTheme.colorScheme.error, RoundedCornerShape(24.dp))
+                    .testTag("single_account_conflict_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Single account lock",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "One Account Per Person",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = singleAccountConflictMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "To prevent spam, impersonation, and reward farming, PGP Social enforces one account per Omang ID, +267 number, and device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = onSignOut,
+                        enabled = !isDeleting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PgpBadgeYellow,
+                            contentColor = PgpBadgeInk
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("single_account_sign_out_button")
+                    ) {
+                        Text("Sign Out & Use Original Account", fontWeight = FontWeight.Bold)
+                    }
+                    if (onDeleteAccount != null) {
+                        TextButton(
+                            onClick = { showDeleteDialog = true },
+                            enabled = !isDeleting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("conflict_delete_account_button")
+                        ) {
+                            Text(
+                                text = if (isDeleting) "Deleting Account..." else stringResource(R.string.delete_account_title),
+                                color = SafetyCrimson,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (showDeleteDialog && onDeleteAccount != null) {
+            DeleteAccountConfirmDialog(
+                isDeleting = isDeleting,
+                onDismiss = { showDeleteDialog = false },
+                onConfirm = {
+                    showDeleteDialog = false
+                    onDeleteAccount()
+                }
+            )
+        }
+        return
+    }
+
     val isEmulator = remember { DeviceEnvironment.isAndroidEmulator() }
     var emulatorPreviewMode by remember(isEmulator) { mutableStateOf(isEmulator) }
+    var showLandingPage by remember { mutableStateOf(true) }
     var step by remember { mutableIntStateOf(0) } // 0: Details & Consent, 1: Live Omang, 2: Live Selfie
     var displayName by remember { mutableStateOf("") }
     var handle by remember { mutableStateOf("") }
@@ -327,6 +448,42 @@ fun OmangVerificationScreen(
     var promptIdx by remember { mutableIntStateOf(0) }
     val activePrompt = livenessPrompts[promptIdx]
 
+    BackHandler(enabled = !showLandingPage) {
+        when {
+            step > 0 -> step -= 1
+            else -> showLandingPage = true
+        }
+    }
+
+    if (showLandingPage) {
+        VerificationLandingContent(
+            isAnalyzing = verificationState is VerificationActionState.Analyzing || isDeleting,
+            isDeleting = isDeleting,
+            skipButtonLabel = skipButtonLabel,
+            onStartVerification = {
+                step = 0
+                showLandingPage = false
+            },
+            onSkipVerification = { onSkipVerification(displayName, handle, phoneDigits, city) },
+            onDeleteAccountClick = if (onDeleteAccount != null) {
+                { showDeleteDialog = true }
+            } else null,
+            onSignOut = onSignOut,
+            modifier = modifier
+        )
+        if (showDeleteDialog && onDeleteAccount != null) {
+            DeleteAccountConfirmDialog(
+                isDeleting = isDeleting,
+                onDismiss = { showDeleteDialog = false },
+                onConfirm = {
+                    showDeleteDialog = false
+                    onDeleteAccount()
+                }
+            )
+        }
+        return
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -341,17 +498,34 @@ fun OmangVerificationScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Botswana Verification",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Earn your Yellow PGP Badge (16+)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showLandingPage = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Verification overview",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Botswana Verification",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Earn your Yellow PGP Badge (16+)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             OutlinedButton(
                 onClick = onSignOut,
@@ -740,6 +914,7 @@ fun OmangVerificationScreen(
                                     "+267$phoneDigits",
                                     city.trim(),
                                     omangNumber.takeLast(4),
+                                    IdentityLockHelper.hashOmangId(omangNumber),
                                     ageBracket,
                                     guardianConsent,
                                     guardianDigits.takeIf { it.length >= 7 }?.let { "+267$it" },
@@ -867,3 +1042,359 @@ fun OmangVerificationScreen(
         }
     }
 }
+
+@Composable
+private fun VerificationLandingContent(
+    isAnalyzing: Boolean,
+    isDeleting: Boolean,
+    skipButtonLabel: String,
+    onStartVerification: () -> Unit,
+    onSkipVerification: () -> Unit,
+    onDeleteAccountClick: (() -> Unit)?,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.pgp_launcher_foreground),
+                    contentDescription = "PGP Social",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Column {
+                    Text(
+                        text = "PGP Verified",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "OFFICIAL BADGE PORTAL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BotswanaSkyBlue
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onSignOut,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Sign Out")
+            }
+        }
+
+        // Hero Verification Showcase Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = BotswanaSkyDeep),
+            shape = RoundedCornerShape(24.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    color = PgpBadgeYellow,
+                    shape = CircleShape,
+                    modifier = Modifier.size(68.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = stringResource(R.string.cd_yellow_pgp_badge),
+                            tint = PgpBadgeInk,
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.verification_landing_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = stringResource(R.string.verification_landing_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFCAE3F5),
+                    textAlign = TextAlign.Center
+                )
+
+                Surface(
+                    color = Color.White.copy(alpha = 0.1f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Sample Badge Preview",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFCAE3F5)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Motswana Creator",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                            ProfileIdentityBadges(
+                                yellowBadge = true,
+                                ceoBadge = false,
+                                badgeSize = 18.dp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Benefits Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Why Verify Your Omang?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                TrustRow(
+                    icon = Icons.Filled.Verified,
+                    title = "Yellow PGP Verified Badge",
+                    desc = "Prove you are a real Motswana (16+) with zero bots, screen-spoofs, or catfish accounts."
+                )
+                TrustRow(
+                    icon = Icons.Filled.AccountBalanceWallet,
+                    title = "Earn up to P100/Day",
+                    desc = "Receive P0.50 per verified like from the 50% local ad pool and withdraw from P20 to Orange Money, MyZaka, or Smega."
+                )
+                TrustRow(
+                    icon = Icons.Filled.PhotoCamera,
+                    title = "Camera Studio & 3-Min Clips",
+                    desc = "Post live photos and up to 3-minute clips directly to the fair 100-view baseline discovery queue."
+                )
+                TrustRow(
+                    icon = Icons.Filled.Security,
+                    title = "Botswana Data Protection & 1-Account Rule",
+                    desc = "Raw Omang images are discarded right after AI face matching. Multiple accounts per Omang, +267 number, or device are strictly blocked."
+                )
+            }
+        }
+
+        // 3-Step Roadmap
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Takes Under 60 Seconds • 3 Simple Steps",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                LandingStepRow("1", "Botswana +267 mobile & Omang number (last 4 digits saved)")
+                LandingStepRow("2", "Live physical Omang card front scan (camera only)")
+                LandingStepRow("3", "2-second live selfie prompt matching your Omang photo")
+            }
+        }
+
+        // Primary CTA + Skip
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onStartVerification,
+                enabled = !isAnalyzing,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PgpBadgeYellow,
+                    contentColor = PgpBadgeInk
+                ),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .testTag("landing_start_verification_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Verified,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.verification_landing_cta),
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            OutlinedButton(
+                onClick = onSkipVerification,
+                enabled = !isAnalyzing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("landing_skip_verification_button")
+            ) {
+                Text(
+                    text = if (skipButtonLabel == "Skip for Now") "Skip for Now (Browse Mode)" else skipButtonLabel,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            if (onDeleteAccountClick != null) {
+                TextButton(
+                    onClick = onDeleteAccountClick,
+                    enabled = !isAnalyzing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("landing_delete_account_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteForever,
+                        contentDescription = null,
+                        tint = SafetyCrimson,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isDeleting) "Deleting Account..." else stringResource(R.string.delete_account_title),
+                        color = SafetyCrimson,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun DeleteAccountConfirmDialog(
+    isDeleting: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!isDeleting) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.DeleteForever,
+                contentDescription = null,
+                tint = SafetyCrimson
+            )
+        },
+        title = { Text("Delete Account Permanently?") },
+        text = {
+            Text(
+                text = "This action cannot be undone. All of your posts, profile data, and single-account locks on PGP Social will be erased forever.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SafetyCrimson,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_onboarding_delete_account_button")
+            ) {
+                Text("Yes, Delete Forever", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Keep Account")
+            }
+        }
+    )
+}
+
+@Composable
+private fun LandingStepRow(number: String, description: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            color = BotswanaSkyBlue,
+            shape = CircleShape,
+            modifier = Modifier.size(24.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = number,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
