@@ -62,6 +62,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AdminAlert
+import com.example.model.AppReleaseConfig
 import com.example.model.CreatorPublicProfile
 import com.example.model.MediaType
 import com.example.model.SafetyAlert
@@ -72,6 +74,8 @@ import com.example.model.UiState
 import com.example.model.UserPrivateProfile
 import com.example.model.UserReport
 import com.example.ui.components.BotswanaSafetyShieldCard
+import com.example.ui.components.CeoAdminAlertsSection
+import com.example.ui.components.CeoAppReleasePublisherCard
 import com.example.ui.components.CeoSafetyDeskSection
 import com.example.ui.components.LiveClipPlayer
 import com.example.ui.components.ProfileIdentityBadges
@@ -115,6 +119,11 @@ fun ReportsAndSafetyLandingScreen(
     onRecordSafetyCheckIn: (CapturedSafetyLocation?, Boolean, String, String?) -> Unit,
     onSubmitSafetyAlert: (SafetyAlertType, String, String, String, Double, Double, String, String?) -> Unit,
     onResolveSafetyAlert: (String) -> Unit,
+    adminAlertsState: UiState<List<AdminAlert>> = UiState.Success(emptyList()),
+    onResolveAdminAlert: (String) -> Unit = {},
+    currentRelease: AppReleaseConfig? = null,
+    isPublishingRelease: Boolean = false,
+    onPublishRelease: (Int, String, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -138,10 +147,18 @@ fun ReportsAndSafetyLandingScreen(
                 postsMap = ceoPostsMap,
                 safetyAlertsState = safetyAlertsState,
                 ceoSafetyCheckInsState = ceoSafetyCheckInsState,
+                adminAlertsState = adminAlertsState,
+                onResolveAdminAlert = onResolveAdminAlert,
                 onRemoveReportedPost = onRemoveReportedPost,
                 onHideReportedPost = onHideReportedPost,
                 onDismissReport = onDismissReport,
                 onResolveSafetyAlert = onResolveSafetyAlert
+            )
+
+            CeoAppReleasePublisherCard(
+                currentRelease = currentRelease,
+                isPublishing = isPublishingRelease,
+                onPublishRelease = onPublishRelease
             )
         }
 
@@ -169,6 +186,8 @@ private fun CeoModerationCommandCard(
     postsMap: Map<String, SocialPost>,
     safetyAlertsState: UiState<List<SafetyAlert>>,
     ceoSafetyCheckInsState: UiState<List<SafetyCheckIn>>,
+    adminAlertsState: UiState<List<AdminAlert>>,
+    onResolveAdminAlert: (String) -> Unit,
     onRemoveReportedPost: (String, String) -> Unit,
     onHideReportedPost: (String, String) -> Unit,
     onDismissReport: (String) -> Unit,
@@ -291,13 +310,18 @@ private fun CeoModerationCommandCard(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Live Android alerts active for all new users, moderation reports, and safety SOS.",
+                            text = "Live Android alerts active for payment requests, new users, reports, and safety SOS.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
+
+            CeoAdminAlertsSection(
+                adminAlertsState = adminAlertsState,
+                onResolveAlert = onResolveAdminAlert
+            )
 
             // Moderation Reports Queue with Content Inspection & Delete/Hide/Dismiss Actions
             Text(

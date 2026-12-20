@@ -279,6 +279,7 @@ object ImportedMusicPlayerController {
     private var mediaPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
     private var currentVolume: Float = 0.9f
+    private var activeMaxDurationMs: Int = 0
     private var activeAudioManager: AudioManager? = null
     private var focusRequest: AudioFocusRequest? = null
     private var legacyFocusGranted: Boolean = false
@@ -290,6 +291,7 @@ object ImportedMusicPlayerController {
         volumePercent: Int = DEFAULT_PHOTO_MUSIC_VOLUME_PERCENT,
         loop: Boolean = true,
         seekToMs: Int = 0,
+        maxDurationMs: Int = 0,
         requestAudioFocus: Boolean = true,
         onError: ((String) -> Unit)? = null
     ) {
@@ -299,6 +301,7 @@ object ImportedMusicPlayerController {
         }
         stop()
         currentVolume = (volumePercent.coerceIn(0, 100) / 100f)
+        activeMaxDurationMs = maxDurationMs.coerceAtLeast(0)
 
         val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         activeAudioManager = audioManager
@@ -346,6 +349,10 @@ object ImportedMusicPlayerController {
                 setVolume(currentVolume, currentVolume)
                 setOnPreparedListener { prepared ->
                     _durationMs.value = prepared.duration.coerceAtLeast(0)
+                    if (activeMaxDurationMs > 0 && seekToMs >= activeMaxDurationMs - 60) {
+                        stop()
+                        return@setOnPreparedListener
+                    }
                     if (seekToMs > 0 && seekToMs < prepared.duration) {
                         try {
                             prepared.seekTo(seekToMs)
@@ -415,6 +422,94 @@ object ImportedMusicPlayerController {
         }
     }
 
+    fun setMaxDurationIfKey(key: String, maxDurationMs: Int) {
+        if (_playingKey.value != key) return
+        activeMaxDurationMs = maxDurationMs.coerceAtLeast(0)
+        val mp = mediaPlayer ?: return
+        try {
+            if (activeMaxDurationMs > 0 && hasReachedClipEnd(mp.currentPosition, activeMaxDurationMs)) {
+                stop()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun pauseIfKey(key: String) {
+        if (_playingKey.value != key) return
+        try {
+            mediaPlayer?.let { if (it.isPlaying) it.pause() }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun resumeIfKey(key: String) {
+        if (_playingKey.value != key) return
+        try {
+            mediaPlayer?.let { if (!it.isPlaying) it.start() }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hasReachedClipEnd(musicPosMs: Int, maxDurationMs: Int): Boolean {
+        return maxDurationMs > 0 && musicPosMs >= maxDurationMs - 60
+    }
+
+    fun seekToIfKey(key: String, positionMs: Int, resumeIfPaused: Boolean = false) {
+        if (_playingKey.value != key) return
+        val mp = mediaPlayer ?: return
+        try {
+            val dur = mp.duration
+            if (dur > 0) {
+                val safePos = ((positionMs.coerceAtLeast(0)) % dur).coerceIn(0, (dur - 1).coerceAtLeast(0))
+                mp.seekTo(safePos)
+                _positionMs.value = safePos
+                _progressFraction.value = (safePos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                if (resumeIfPaused && !mp.isPlaying) {
+                    mp.start()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun shouldRestartSyncedMusic(
+        clipPosMs: Int,
+        lastClipPosMs: Int,
+        clipDurationMs: Int,
+        musicPosMs: Int
+    ): Boolean {
+        if (lastClipPosMs > 400 && clipPosMs + 350 < lastClipPosMs) {
+            return true
+        }
+        if (clipDurationMs > 500 && musicPosMs >= clipDurationMs - 120) {
+            return true
+        }
+        return false
+    }
+
+    fun syncToClipLoopIfKey(key: String, clipPosMs: Int, lastClipPosMs: Int, clipDurationMs: Int) {
+        if (_playingKey.value != key) return
+        val mp = mediaPlayer ?: return
+        try {
+            val musicPos = mp.currentPosition
+            val clipWrapped = lastClipPosMs > 400 && clipPosMs + 350 < lastClipPosMs
+            if (clipWrapped) {
+                seekToIfKey(key, clipPosMs.coerceAtLeast(0), resumeIfPaused = true)
+            } else if (shouldRestartSyncedMusic(clipPosMs, lastClipPosMs, clipDurationMs, musicPos)) {
+                if (clipDurationMs > 500 && clipPosMs >= clipDurationMs - 200) {
+                    if (mp.isPlaying) {
+                        mp.pause()
+                    }
+                } else {
+                    seekToIfKey(key, clipPosMs.coerceAtLeast(0), resumeIfPaused = true)
+                }
+            } else if (!mp.isPlaying && clipPosMs < (clipDurationMs - 200).coerceAtLeast(0)) {
+                mp.start()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun stopIfKey(key: String) {
         if (_playingKey.value == key) {
             stop()
@@ -440,6 +535,7 @@ object ImportedMusicPlayerController {
             }
         }
         abandonFocus()
+        activeMaxDurationMs = 0
         _playingKey.value = null
         _progressFraction.value = 0f
         _positionMs.value = 0
@@ -453,13 +549,17 @@ object ImportedMusicPlayerController {
                 try {
                     val pos = mp.currentPosition.coerceAtLeast(0)
                     val dur = mp.duration.coerceAtLeast(1)
+                    if (activeMaxDurationMs > 0 && hasReachedClipEnd(pos, activeMaxDurationMs)) {
+                        stop()
+                        break
+                    }
                     _positionMs.value = pos
                     _durationMs.value = dur
                     _progressFraction.value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
                 } catch (_: Exception) {
                     break
                 }
-                delay(180L)
+                delay(if (activeMaxDurationMs > 0) 45L else 180L)
             }
         }
     }

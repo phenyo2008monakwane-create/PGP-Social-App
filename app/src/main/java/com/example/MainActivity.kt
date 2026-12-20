@@ -64,14 +64,19 @@ import com.example.auth.reauthenticateWithGoogle
 import com.example.auth.signOut
 import com.example.data.AiModerationRepository
 import com.example.data.PgpSocialRepository
+import com.example.firebase.AppCheckDiagnosticsStore
 import com.example.firebase.configureAppCheck
+import com.example.firebase.readAppCheckConfigSnapshot
 import com.example.model.UiState
+import com.example.ui.components.AppUpdatePromptDialog
+import com.example.ui.components.openHttpsUpdateLink
 import com.example.ui.screens.AnalyticsLandingScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CameraStudioScreen
 import com.example.ui.screens.ChatsScreen
 import com.example.ui.screens.EditProfileScreen
 import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.HelpLandingScreen
 import com.example.ui.screens.LaunchSplashOverlay
 import com.example.ui.screens.OmangVerificationScreen
 import com.example.ui.screens.ProfileLandingScreen
@@ -86,9 +91,11 @@ import com.example.viewmodel.PgpSocialViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 private const val ROUTE_WALLET = "wallet"
 private const val ROUTE_ANALYTICS = "analytics"
+private const val ROUTE_HELP = "help"
 
 private enum class MainTab(
     val route: String,
@@ -108,6 +115,7 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Configure App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
+        AppCheckDiagnosticsStore.hydrate(this)
 
         enableEdgeToEdge()
         setContent {
@@ -190,7 +198,20 @@ private fun AuthenticatedPgpApp(
                 PgpSocialViewModel(
                     repository = PgpSocialRepository(db),
                     aiRepository = AiModerationRepository(),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    onAppCheckSuccess = {
+                        AppCheckDiagnosticsStore.recordSuccess(app)
+                    },
+                    onAppCheckFailure = { rawDetail, applyCooldown ->
+                        AppCheckDiagnosticsStore.recordFailure(
+                            context = app,
+                            rawDetail = rawDetail,
+                            applyCooldown = applyCooldown
+                        )
+                    },
+                    onProbeAppCheck = {
+                        AppCheckDiagnosticsStore.probeConnection(app)
+                    }
                 )
             }
         }
@@ -232,13 +253,18 @@ private fun AuthenticatedPgpApp(
     val ceoReportsState by viewModel.ceoReportsState.collectAsStateWithLifecycle()
     val ceoCreatorsState by viewModel.ceoCreatorsState.collectAsStateWithLifecycle()
     val safetyAlertsState by viewModel.safetyAlertsState.collectAsStateWithLifecycle()
+    val adminAlertsState by viewModel.adminAlertsState.collectAsStateWithLifecycle()
+    val latestAppRelease by viewModel.latestAppReleaseState.collectAsStateWithLifecycle()
     val mySafetyCheckInState by viewModel.mySafetyCheckInState.collectAsStateWithLifecycle()
     val knownReportIds = remember(currentUserId) { mutableSetOf<String>() }
     var initializedReportsSnapshot by remember(currentUserId) { mutableStateOf(false) }
     val knownSafetyAlertIds = remember(currentUserId) { mutableSetOf<String>() }
     var initializedSafetyAlertsSnapshot by remember(currentUserId) { mutableStateOf(false) }
+    val knownAdminAlertIds = remember(currentUserId) { mutableSetOf<String>() }
+    var initializedAdminAlertsSnapshot by remember(currentUserId) { mutableStateOf(false) }
     var newUsersAlertCount by remember(currentUserId) { mutableIntStateOf(0) }
     var didAutoSessionCheckIn by remember(currentUserId) { mutableStateOf(false) }
+    var dismissedUpdateVersionCode by remember(currentUserId) { mutableIntStateOf(0) }
 
     LaunchedEffect(currentUserId, deviceHash) {
         viewModel.checkDeviceSingleAccountLock(deviceHash)
@@ -355,6 +381,49 @@ private fun AuthenticatedPgpApp(
                         "${newlyJoined.size} New PGP Users Joined! Open Reports to view."
                     }
                 )
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel.isCeo, adminAlertsState) {
+        if (!viewModel.isCeo) return@LaunchedEffect
+        val alerts = (adminAlertsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        if (!initializedAdminAlertsSnapshot) {
+            knownAdminAlertIds.addAll(alerts.map { it.id })
+            initializedAdminAlertsSnapshot = true
+            val openPayouts = alerts.count {
+                it.status == "OPEN" && it.alertType == com.example.model.AdminAlertType.PAYOUT_REQUEST.firestoreValue
+            }
+            if (openPayouts > 0) {
+                snackbarHostState.showSnackbar(
+                    "Admin Inbox: $openPayouts pending payment request(s) in Reports."
+                )
+            }
+        } else {
+            val newlyArrived = alerts.filter {
+                it.id.isNotBlank() && it.id !in knownAdminAlertIds && it.status == "OPEN"
+            }
+            if (newlyArrived.isNotEmpty()) {
+                newlyArrived.forEach { alert ->
+                    knownAdminAlertIds.add(alert.id)
+                    ReportNotificationHelper.showAdminAlertNotification(context, alert)
+                }
+                val latest = newlyArrived.first()
+                snackbarHostState.showSnackbar(
+                    "${latest.title} — Open Reports to review."
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(latestAppRelease) {
+        val release = latestAppRelease ?: return@LaunchedEffect
+        if (release.isNewerThan(BuildConfig.VERSION_CODE)) {
+            val prefs = context.getSharedPreferences("pgp_update_prefs", Context.MODE_PRIVATE)
+            val notifiedCode = prefs.getInt("last_notified_version_code", 0)
+            if (release.latestVersionCode > notifiedCode) {
+                ReportNotificationHelper.showAppUpdateNotification(context, release)
+                prefs.edit().putInt("last_notified_version_code", release.latestVersionCode).apply()
             }
         }
     }
@@ -482,6 +551,28 @@ private fun AuthenticatedPgpApp(
             }
         }
     }
+
+    val activeUpdate = latestAppRelease
+    if (activeUpdate != null &&
+        activeUpdate.isNewerThan(BuildConfig.VERSION_CODE) &&
+        (activeUpdate.forceUpdate || dismissedUpdateVersionCode != activeUpdate.latestVersionCode)
+    ) {
+        AppUpdatePromptDialog(
+            release = activeUpdate,
+            onUpdateNow = { url ->
+                if (!openHttpsUpdateLink(context, url)) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Update link is invalid. Please contact admin.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = {
+                dismissedUpdateVersionCode = activeUpdate.latestVersionCode
+            }
+        )
+    }
 }
 
 @Composable
@@ -515,9 +606,24 @@ private fun VerifiedMainShell(
     val ceoCreatorsState by viewModel.ceoCreatorsState.collectAsStateWithLifecycle()
     val ceoPostsMap by viewModel.ceoPostsMapState.collectAsStateWithLifecycle()
     val safetyAlertsState by viewModel.safetyAlertsState.collectAsStateWithLifecycle()
+    val adminAlertsState by viewModel.adminAlertsState.collectAsStateWithLifecycle()
+    val latestAppRelease by viewModel.latestAppReleaseState.collectAsStateWithLifecycle()
+    val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsStateWithLifecycle()
+    val isPublishingRelease by viewModel.isPublishingRelease.collectAsStateWithLifecycle()
     val mySafetyCheckInState by viewModel.mySafetyCheckInState.collectAsStateWithLifecycle()
     val ceoSafetyCheckInsState by viewModel.ceoSafetyCheckInsState.collectAsStateWithLifecycle()
     val deleteAccountState by viewModel.deleteAccountState.collectAsStateWithLifecycle()
+    val helpMessages by viewModel.helpMessages.collectAsStateWithLifecycle()
+    val helpGenerating by viewModel.helpGenerating.collectAsStateWithLifecycle()
+    val helpError by viewModel.helpError.collectAsStateWithLifecycle()
+    val appCheckHealthState by AppCheckDiagnosticsStore.healthState.collectAsStateWithLifecycle()
+    val appCheckConfig = remember(context, appCheckHealthState) {
+        readAppCheckConfigSnapshot(context)
+    }
+    val snackbarScope = rememberCoroutineScope()
+    val onCopyFeedback: (String) -> Unit = { msg ->
+        snackbarScope.launch { snackbarHostState.showSnackbar(msg) }
+    }
 
     val safetyAlertsList = (safetyAlertsState as? UiState.Success)?.data.orEmpty()
     val mySafetyCheckIn = (mySafetyCheckInState as? UiState.Success)?.data
@@ -526,12 +632,13 @@ private fun VerifiedMainShell(
             it.status == "PENDING" || it.status.isBlank()
         } ?: 0
         val activeSafetyCount = safetyAlertsList.count { it.status == "ACTIVE" }
-        pendingReports + activeSafetyCount + newUsersAlertCount
+        val openAdminAlerts = (adminAlertsState as? UiState.Success)?.data?.count { it.status == "OPEN" } ?: 0
+        pendingReports + activeSafetyCount + openAdminAlerts + newUsersAlertCount
     } else 0
 
     val followsList = (followsState as? UiState.Success)?.data.orEmpty()
     val useNavigationRail = LocalConfiguration.current.screenWidthDp >= 600
-    val isSubLandingRoute = currentRoute == ROUTE_WALLET || currentRoute == ROUTE_ANALYTICS
+    val isSubLandingRoute = currentRoute == ROUTE_WALLET || currentRoute == ROUTE_ANALYTICS || currentRoute == ROUTE_HELP
     val isProfileRoute = currentRoute == MainTab.PROFILE.route || isSubLandingRoute
 
     Scaffold(
@@ -670,6 +777,11 @@ private fun VerifiedMainShell(
                             navController.navigate(ROUTE_ANALYTICS) {
                                 launchSingleTop = true
                             }
+                        },
+                        onOpenHelp = {
+                            navController.navigate(ROUTE_HELP) {
+                                launchSingleTop = true
+                            }
                         }
                     )
                 }
@@ -715,7 +827,16 @@ private fun VerifiedMainShell(
                                 popUpTo(MainTab.FEED.route) { inclusive = true }
                             }
                         },
-                        onOpenVerification = onOpenVerification
+                        onOpenVerification = onOpenVerification,
+                        onOpenHelp = {
+                            navController.navigate(ROUTE_HELP) {
+                                launchSingleTop = true
+                            }
+                        },
+                        appCheckHealthState = appCheckHealthState,
+                        appCheckConfig = appCheckConfig,
+                        onTestAppCheckConnection = viewModel::testAppCheckConnection,
+                        onCopyFeedback = onCopyFeedback
                     )
                 }
 
@@ -782,7 +903,20 @@ private fun VerifiedMainShell(
                             )
                         },
                         onSubmitSafetyAlert = viewModel::submitSafetyAlert,
-                        onResolveSafetyAlert = viewModel::resolveSafetyAlert
+                        onResolveSafetyAlert = viewModel::resolveSafetyAlert,
+                        adminAlertsState = adminAlertsState,
+                        onResolveAdminAlert = viewModel::resolveAdminAlertAsCeo,
+                        currentRelease = latestAppRelease,
+                        isPublishingRelease = isPublishingRelease,
+                        onPublishRelease = { vCode, vName, url, notes, force ->
+                            viewModel.publishAppReleaseAsCeo(
+                                versionCode = vCode,
+                                versionName = vName,
+                                downloadUrl = url,
+                                releaseNotes = notes,
+                                forceUpdate = force
+                            )
+                        }
                     )
                 }
 
@@ -816,7 +950,30 @@ private fun VerifiedMainShell(
                             ImportedMusicPlayerController.stop()
                             onSignOut()
                         },
-                        onDeleteAccount = onDeleteAccount
+                        onDeleteAccount = onDeleteAccount,
+                        onOpenHelp = {
+                            navController.navigate(ROUTE_HELP) {
+                                launchSingleTop = true
+                            }
+                        },
+                        appCheckHealthState = appCheckHealthState,
+                        appCheckConfig = appCheckConfig,
+                        onTestAppCheckConnection = viewModel::testAppCheckConnection,
+                        onCopyFeedback = onCopyFeedback,
+                        latestRelease = latestAppRelease,
+                        isCheckingForUpdate = isCheckingForUpdate,
+                        onCheckForUpdates = {
+                            viewModel.checkForAppUpdate(BuildConfig.VERSION_CODE) { found ->
+                                if (!openHttpsUpdateLink(context, found.downloadUrl)) {
+                                    onCopyFeedback("Update link is invalid. Please contact admin.")
+                                }
+                            }
+                        },
+                        onOpenUpdateLink = { url ->
+                            if (!openHttpsUpdateLink(context, url)) {
+                                onCopyFeedback("Update link is invalid. Please contact admin.")
+                            }
+                        }
                     )
                 }
 
@@ -862,6 +1019,48 @@ private fun VerifiedMainShell(
                         onNavigateBack = {
                             navController.popBackStack()
                         }
+                    )
+                }
+
+                composable(ROUTE_HELP) {
+                    val helpCtx = LocalContext.current
+                    HelpLandingScreen(
+                        profile = profile,
+                        messages = helpMessages,
+                        isGenerating = helpGenerating,
+                        errorBanner = helpError,
+                        isCeo = viewModel.isCeo,
+                        appCheckHealthState = appCheckHealthState,
+                        appCheckConfig = appCheckConfig,
+                        onAskQuestion = { prompt ->
+                            viewModel.askHelpAssistant(
+                                context = helpCtx,
+                                question = prompt,
+                                userCity = profile.city,
+                                isVerified = profile.yellowBadge
+                            )
+                        },
+                        onAskWithImage = { prompt, imgBase64 ->
+                            viewModel.askHelpAssistant(
+                                context = helpCtx,
+                                question = prompt,
+                                userCity = profile.city,
+                                isVerified = profile.yellowBadge,
+                                attachedImageBase64 = imgBase64
+                            )
+                        },
+                        onClearChat = viewModel::clearHelpChat,
+                        onDismissError = viewModel::dismissHelpError,
+                        onOpenReportsHub = {
+                            navController.navigate(MainTab.REPORTS.route) {
+                                popUpTo(MainTab.FEED.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onTestAppCheckConnection = viewModel::testAppCheckConnection,
+                        onCopyFeedback = onCopyFeedback,
+                        onNavigateBack = { navController.popBackStack() }
                     )
                 }
             }

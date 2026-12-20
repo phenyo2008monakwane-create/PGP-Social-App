@@ -230,6 +230,34 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAdminAlert(data) {
+      return data.alertType in ['PAYOUT_REQUEST', 'IDENTITY_VERIFIED', 'ACCOUNT_DELETED', 'IMPORTANT_EVENT'] &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.message is string && data.message.size() >= 2 && data.message.size() <= 500 &&
+             data.actorUserId is string && data.actorUserId.size() >= 1 && data.actorUserId.size() <= 128 &&
+             data.actorName is string && data.actorName.size() <= 80 &&
+             data.actorHandle is string && data.actorHandle.size() <= 40 &&
+             (!('amountThebe' in data) || (data.amountThebe is int && data.amountThebe >= 0 && data.amountThebe <= 100000)) &&
+             (!('payoutProvider' in data) || data.payoutProvider in ['ORANGE_MONEY', 'MYZAKA', 'SMEGA']) &&
+             (!('destinationPhone' in data) || (data.destinationPhone is string && data.destinationPhone.size() <= 20)) &&
+             (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+             data.status in ['OPEN', 'RESOLVED'] &&
+             (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240)) &&
+             (!('resolvedAt' in data) || isValidTimestamp(data.resolvedAt)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAppReleaseConfig(data) {
+      return data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 100000 &&
+             data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 32 &&
+             data.downloadUrl is string && data.downloadUrl.size() >= 10 && data.downloadUrl.size() <= 500 &&
+             data.downloadUrl.matches('^https://.+') &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 500 &&
+             data.forceUpdate is bool &&
+             data.publishedBy is string && data.publishedBy.size() >= 1 && data.publishedBy.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Private User Profile (Strict Owner-Only PII Isolation)
@@ -735,6 +763,62 @@ service cloud.firestore {
                        isValidTimestamp(incoming().createdAt);
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(lockId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // 12. CEO-Only Admin Alerts (Payment Requests, Omang Verifications, Account Deletions, Important Events)
+    match /adminAlerts/{alertId} {
+      allow get, list: if isCeo();
+
+      allow create: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       incoming().actorUserId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll([
+                         'alertType', 'title', 'message', 'actorUserId',
+                         'actorName', 'actorHandle', 'status', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'alertType', 'title', 'message', 'actorUserId',
+                         'actorName', 'actorHandle', 'amountThebe',
+                         'payoutProvider', 'destinationPhone', 'referenceId',
+                         'status', 'createdAt'
+                       ]) &&
+                       isValidAdminAlert(incoming()) &&
+                       (incoming().alertType != 'PAYOUT_REQUEST' ||
+                        ('referenceId' in incoming() &&
+                         incoming().referenceId is string &&
+                         isValidId(incoming().referenceId) &&
+                         existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/payoutRequests/$(incoming().referenceId))));
+
+      allow update: if isCeo() &&
+                       isValidId(alertId) &&
+                       isValidAdminAlert(incoming()) &&
+                       incoming().actorUserId == existing().actorUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'resolvedAt']);
+
+      allow delete: if isCeo() && isValidId(alertId);
+    }
+
+    // 13. In-App Release Config (Signed-in users read; CEO publishes)
+    match /appConfig/{docId} {
+      allow get: if isSignedIn() && docId == 'latestRelease';
+      allow list: if false;
+
+      allow create, update: if isCeo() &&
+                               docId == 'latestRelease' &&
+                               incoming().publishedBy == request.auth.uid &&
+                               incoming().keys().hasAll([
+                                 'latestVersionCode', 'latestVersionName', 'downloadUrl',
+                                 'releaseNotes', 'forceUpdate', 'publishedBy', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'latestVersionCode', 'latestVersionName', 'downloadUrl',
+                                 'releaseNotes', 'forceUpdate', 'publishedBy', 'updatedAt'
+                               ]) &&
+                               isValidAppReleaseConfig(incoming());
+
+      allow delete: if false;
     }
   }
 }

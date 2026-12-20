@@ -80,10 +80,12 @@ fun ProfileIdentityBadges(
                     text = stringResource(R.string.ceo_badge_label),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.5.sp
                     ),
+                    maxLines = 1,
+                    softWrap = false,
                     color = PgpBadgeYellow,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }

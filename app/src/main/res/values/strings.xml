@@ -22,7 +22,7 @@
     <string name="save_profile_changes">Save Profile</string>
     <string name="cancel">Cancel</string>
     <string name="cd_yellow_pgp_badge">Yellow PGP Verified Badge</string>
-    <string name="ceo_badge_label">CEO</string>
+    <string name="ceo_badge_label">FOUNDER &amp; CEO</string>
     <string name="verification_landing_title">Earn Your Yellow PGP Badge</string>
     <string name="verification_landing_subtitle">Botswana\'s trusted identity mark for real creators (16+)</string>
     <string name="verification_landing_cta">Start Verification &amp; Earn Badge</string>
@@ -43,4 +43,7 @@
     <string name="import_music_title">Import Music from Device</string>
     <string name="analytics_landing_title">Creator Analytics</string>
     <string name="analytics_landing_subtitle">Track your reach, verified likes, earnings &amp; badge progress</string>
+    <string name="ceo_payout_notif_title">Payment Request: %1$s (%2$s)</string>
+    <string name="ceo_admin_event_notif_title">Admin Alert: %1$s</string>
+    <string name="app_update_notif_title">PGP Social Update Available: v%1$s</string>
 </resources>

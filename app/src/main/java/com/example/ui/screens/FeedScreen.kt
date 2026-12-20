@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -116,6 +117,7 @@ fun FeedScreen(
     safetyAlerts: List<SafetyAlert> = emptyList(),
     onOpenSafetyHub: () -> Unit = {},
     onOpenAnalytics: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val followedIds = remember(follows) { follows.map { it.targetId }.toSet() }
@@ -132,26 +134,73 @@ fun FeedScreen(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Equal-Opportunity Discovery",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = "Round-robin rotation • Every live post gets 100 baseline views",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Equal-Opportunity Discovery",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Round-robin rotation • Every live post gets 100 baseline views",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = onOpenAnalytics,
+                            modifier = Modifier.testTag("feed_open_analytics_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Analytics,
+                                contentDescription = "Open Creator Analytics",
+                                tint = BotswanaSkyBlue
+                            )
+                        }
+                        Surface(
+                            onClick = onOpenHelp,
+                            color = PgpBadgeYellow,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("feed_open_help_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SupportAgent,
+                                    contentDescription = "Open Help & Gemini AI",
+                                    tint = PgpBadgeInk,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Help AI",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = PgpBadgeInk,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
                         color = PgpBadgeYellow,
@@ -165,16 +214,12 @@ fun FeedScreen(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onOpenAnalytics,
-                        modifier = Modifier.testTag("feed_open_analytics_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Analytics,
-                            contentDescription = "Open Creator Analytics",
-                            tint = BotswanaSkyBlue
-                        )
-                    }
+                    Text(
+                        text = "Tap Help AI for 24/7 Gemini support & guides",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -420,15 +465,34 @@ private fun SocialPostCard(
     val avatarBitmap = remember(post.creatorAvatarBase64) {
         BitmapUtils.fromBase64DataUri(post.creatorAvatarBase64)
     }
-    val localClipFile = remember(post.id, post.mediaType) {
-        if (post.mediaType == MediaType.VIDEO_CLIP.name) {
-            IdentityLockHelper.getLocalClipFile(context, post.id)
-        } else {
-            null
-        }
+    var localClipFile by remember(post.id, post.mediaType) {
+        mutableStateOf(
+            if (post.mediaType == MediaType.VIDEO_CLIP.name) {
+                IdentityLockHelper.getLocalClipFile(context, post.id)
+            } else {
+                null
+            }
+        )
     }
-    val localAudioFile = remember(post.id) {
-        IdentityLockHelper.getLocalAudioFile(context, post.id)
+    var localAudioFile by remember(post.id) {
+        mutableStateOf(IdentityLockHelper.getLocalAudioFile(context, post.id))
+    }
+    LaunchedEffect(post.id, post.mediaType, post.audioChunkCount) {
+        val needsClip = post.mediaType == MediaType.VIDEO_CLIP.name && localClipFile == null
+        val needsAudio = post.audioChunkCount > 0 && localAudioFile == null
+        if (!needsClip && !needsAudio) return@LaunchedEffect
+        for (attempt in 0 until 5) {
+            if (post.mediaType == MediaType.VIDEO_CLIP.name && localClipFile == null) {
+                IdentityLockHelper.getLocalClipFile(context, post.id)?.let { localClipFile = it }
+            }
+            if (localAudioFile == null) {
+                IdentityLockHelper.getLocalAudioFile(context, post.id)?.let { localAudioFile = it }
+            }
+            val clipReady = post.mediaType != MediaType.VIDEO_CLIP.name || localClipFile != null
+            val audioReady = post.audioChunkCount == 0 || localAudioFile != null
+            if (clipReady && audioReady) break
+            kotlinx.coroutines.delay(300L)
+        }
     }
     val hasImportedAudio = localAudioFile != null || post.audioChunkCount > 0
     var isVideoPlaying by remember(post.id) { mutableStateOf(false) }

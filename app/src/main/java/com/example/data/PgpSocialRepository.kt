@@ -5,7 +5,10 @@ import android.util.Log
 import com.example.R
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
+import com.example.model.AdminAlert
+import com.example.model.AdminAlertType
 import com.example.model.AgeBracket
+import com.example.model.AppReleaseConfig
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.CreatorEarningEvent
@@ -341,6 +344,25 @@ class PgpSocialRepository(
             }
             if (claimOmang && validOmangHash != null) {
                 batch.set(db.collection("identityLocks").document(validOmangHash), lockPayload)
+            }
+
+            val wasAlreadyVerified = existingUserSnap.exists() && (existingUserSnap.getBoolean("yellowBadge") == true)
+            if (yellowBadge && !wasAlreadyVerified && !isCeo) {
+                val alertRef = db.collection("adminAlerts").document()
+                batch.set(
+                    alertRef,
+                    mapOf(
+                        "alertType" to AdminAlertType.IDENTITY_VERIFIED.firestoreValue,
+                        "title" to "New Omang Verified Creator".take(120),
+                        "message" to "${displayName.trim()} (@${handle.trim()}) earned their Yellow PGP Badge in $safeCity.".take(500),
+                        "actorUserId" to uid,
+                        "actorName" to displayName.trim().take(80),
+                        "actorHandle" to handle.trim().take(40),
+                        "referenceId" to uid,
+                        "status" to "OPEN",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
 
             batch.commit().await()
@@ -816,12 +838,12 @@ class PgpSocialRepository(
             if (post.creatorId != uid) {
                 val existingEvents = db.collection("creatorEarningEvents")
                     .whereEqualTo("likerId", uid)
-                    .whereEqualTo("creatorId", post.creatorId)
-                    .whereEqualTo("dateKey", dateKey)
                     .get()
                     .await()
-                val usedIndices = existingEvents.documents.mapNotNull {
-                    it.getLong("pairIndex")?.toInt()
+                val usedIndices = existingEvents.documents.mapNotNull { doc ->
+                    val sameCreator = doc.getString("creatorId") == post.creatorId
+                    val sameDay = doc.getString("dateKey") == dateKey
+                    if (sameCreator && sameDay) doc.getLong("pairIndex")?.toInt() else null
                 }.toSet()
                 val targetPairIndex = when {
                     1 !in usedIndices -> 1
@@ -905,17 +927,40 @@ class PgpSocialRepository(
             } else true
             require(guardianApproved) { "Guardian-linked payout consent is required for ages 16–17." }
 
-            reqRef.set(
+            val cleanPhone = destinationPhone.trim()
+            val pulaFormatted = "P${amountThebe / 100}.${(amountThebe % 100).toString().padStart(2, '0')}"
+            val alertRef = db.collection("adminAlerts").document()
+            val batch = db.batch()
+            batch.set(
+                reqRef,
                 mapOf(
                     "userId" to uid,
                     "provider" to provider.name,
-                    "destinationPhone" to destinationPhone.trim(),
+                    "destinationPhone" to cleanPhone,
                     "amountThebe" to amountThebe,
                     "guardianApproved" to guardianApproved,
                     "status" to "PENDING_SETTLEMENT",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.set(
+                alertRef,
+                mapOf(
+                    "alertType" to AdminAlertType.PAYOUT_REQUEST.firestoreValue,
+                    "title" to "Payment Request: $pulaFormatted (${provider.displayName})".take(120),
+                    "message" to "${profile.displayName.ifBlank { "Creator" }} (@${profile.handle.ifBlank { "member" }}) requested $pulaFormatted to $cleanPhone via ${provider.displayName}.".take(500),
+                    "actorUserId" to uid,
+                    "actorName" to profile.displayName.trim().take(80),
+                    "actorHandle" to profile.handle.trim().take(40),
+                    "amountThebe" to amountThebe,
+                    "payoutProvider" to provider.name,
+                    "destinationPhone" to cleanPhone.take(20),
+                    "referenceId" to reqRef.id,
+                    "status" to "OPEN",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1484,6 +1529,24 @@ class PgpSocialRepository(
                     batch.delete(devLockRef)
                 }
             }
+            if (!isCurrentUserCeo()) {
+                val deletedName = (profile?.displayName ?: userSnap.getString("displayName") ?: "Member").trim()
+                val deletedHandle = (profile?.handle ?: userSnap.getString("handle") ?: "member").trim()
+                val deletedCity = (profile?.city ?: userSnap.getString("city") ?: "Botswana").trim()
+                batch.set(
+                    db.collection("adminAlerts").document(),
+                    mapOf(
+                        "alertType" to AdminAlertType.ACCOUNT_DELETED.firestoreValue,
+                        "title" to "Account Permanently Deleted".take(120),
+                        "message" to "$deletedName (@$deletedHandle, $deletedCity) permanently deleted their PGP Social account.".take(500),
+                        "actorUserId" to uid,
+                        "actorName" to deletedName.take(80),
+                        "actorHandle" to deletedHandle.take(40),
+                        "status" to "OPEN",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
             batch.commit().await()
 
             // 4. Delete Firebase Auth account, prompting Google re-authentication if required
@@ -1713,7 +1776,128 @@ class PgpSocialRepository(
         }
     }
 
+    // --- 8. CEO ADMIN ALERTS & IN-APP RELEASE CONFIG ---
+
+    fun observeAdminAlertsForCeo(): Flow<List<AdminAlert>> = flow {
+        val uid = requireUserId()
+        if (!isCurrentUserCeo()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "adminAlerts"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AdminAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<AdminAlert> { if (it.status == "OPEN") 0 else 1 }
+                                .thenByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        )
+                }
+                .handleFirestoreStreamErrors(uid, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun resolveAdminAlertAsCeo(
+        alertId: String,
+        note: String = "Handled by CEO"
+    ): Result<Unit> {
+        val path = "adminAlerts/$alertId"
+        return try {
+            requireUserId()
+            require(isCurrentUserCeo()) { "Only CEO account can update admin alerts." }
+            db.collection("adminAlerts").document(alertId).update(
+                mapOf(
+                    "status" to "RESOLVED",
+                    "adminNote" to note.trim().take(240).ifBlank { "Handled by CEO" },
+                    "resolvedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeLatestAppRelease(): Flow<AppReleaseConfig?> = flow {
+        val uid = requireUserId()
+        val path = "appConfig/$LATEST_RELEASE_DOC_ID"
+        emitAll(
+            db.collection("appConfig").document(LATEST_RELEASE_DOC_ID)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(AppReleaseConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .handleFirestoreStreamErrors(uid, OperationType.GET, path)
+        )
+    }
+
+    suspend fun fetchLatestAppReleaseOnce(): Result<AppReleaseConfig?> {
+        val path = "appConfig/$LATEST_RELEASE_DOC_ID"
+        return try {
+            requireUserId()
+            val snap = db.collection("appConfig").document(LATEST_RELEASE_DOC_ID).get().await()
+            val release = if (snap.exists()) {
+                snap.toObject(AppReleaseConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+            Result.success(release)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun publishAppReleaseAsCeo(
+        versionCode: Int,
+        versionName: String,
+        downloadUrl: String,
+        releaseNotes: String,
+        forceUpdate: Boolean
+    ): Result<Unit> {
+        val path = "appConfig/$LATEST_RELEASE_DOC_ID"
+        return try {
+            val uid = requireUserId()
+            require(isCurrentUserCeo()) { "Only CEO account can publish app updates." }
+            val cleanName = versionName.trim()
+            val cleanUrl = downloadUrl.trim()
+            val cleanNotes = releaseNotes.trim()
+            require(versionCode in 1..100_000) { "Build number must be between 1 and 100000." }
+            require(cleanName.length in 1..32) { "Enter a valid version name (e.g. 3.7)." }
+            require(cleanUrl.startsWith("https://", ignoreCase = true) && cleanUrl.length in 10..500) {
+                "Download link must start with https://"
+            }
+            require(cleanNotes.length <= 500) { "Release notes must be 500 characters or fewer." }
+
+            db.collection("appConfig").document(LATEST_RELEASE_DOC_ID).set(
+                mapOf(
+                    "latestVersionCode" to versionCode,
+                    "latestVersionName" to cleanName,
+                    "downloadUrl" to cleanUrl,
+                    "releaseNotes" to cleanNotes,
+                    "forceUpdate" to forceUpdate,
+                    "publishedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val CEO_EMAIL = "phenyoyaonemonakwane@gmail.com"
+        const val LATEST_RELEASE_DOC_ID = "latestRelease"
     }
 }

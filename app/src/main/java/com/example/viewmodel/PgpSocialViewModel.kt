@@ -6,8 +6,15 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiModerationRepository
+import com.example.data.AppCheckVerificationException
+import com.example.data.HelpAssistantRepository
+import com.example.data.HelpChatMessage
 import com.example.data.PgpSocialRepository
+import com.example.firebase.AppCheckHealthState
+import com.example.ui.screens.HelpErrorBanner
+import com.example.model.AdminAlert
 import com.example.model.AgeBracket
+import com.example.model.AppReleaseConfig
 import com.example.model.ChatMessage
 import com.example.model.ChatRoom
 import com.example.model.CreatorEarningEvent
@@ -71,7 +78,7 @@ sealed interface PostPublishState {
     data object Moderating : PostPublishState
     data class Rejected(val outcome: PostModerationOutcome) : PostPublishState
     data class Published(val postId: String, val outcome: PostModerationOutcome) : PostPublishState
-    data class Error(val message: String) : PostPublishState
+    data class Error(val message: String, val isAppCheckError: Boolean = false) : PostPublishState
 }
 
 sealed interface EditProfileState {
@@ -93,7 +100,10 @@ data class WalletSummary(
     val totalEarnedThebe: Int,
     val totalRequestedThebe: Int,
     val availableThebe: Int,
-    val todayPaidLikesCount: Int
+    val todayPaidLikesCount: Int,
+    val totalPaidLikesCount: Int = todayPaidLikesCount,
+    val postVerifiedLikesCount: Int = 0,
+    val loadError: String? = null
 )
 
 data class DailyEarningPoint(
@@ -201,7 +211,11 @@ object AnalyticsCalculator {
 class PgpSocialViewModel(
     private val repository: PgpSocialRepository,
     private val aiRepository: AiModerationRepository,
-    val currentUserId: String
+    val currentUserId: String,
+    private val onAppCheckSuccess: () -> Unit = {},
+    private val onAppCheckFailure: (rawDetail: String, applyCooldown: Boolean) -> Unit = { _, _ -> },
+    private val onProbeAppCheck: suspend () -> AppCheckHealthState = { AppCheckHealthState.Ready },
+    private val helpRepository: HelpAssistantRepository = HelpAssistantRepository()
 ) : ViewModel() {
 
     private fun <T> Flow<T>.toUiStateFlow(
@@ -283,6 +297,33 @@ class PgpSocialViewModel(
             MutableStateFlow(UiState.Success(emptyList()))
         }
 
+    val adminAlertsState: StateFlow<UiState<List<AdminAlert>>> =
+        if (isCeo) {
+            repository.observeAdminAlertsForCeo()
+                .toUiStateFlow(fallbackError = "Failed to load admin alerts")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val latestAppReleaseState: StateFlow<AppReleaseConfig?> =
+        repository.observeLatestAppRelease()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Failed to observe app release config", error)
+                emit(null)
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = null
+            )
+
+    private val _isCheckingForUpdate = MutableStateFlow(false)
+    val isCheckingForUpdate: StateFlow<Boolean> = _isCheckingForUpdate.asStateFlow()
+
+    private val _isPublishingRelease = MutableStateFlow(false)
+    val isPublishingRelease: StateFlow<Boolean> = _isPublishingRelease.asStateFlow()
+
     val blocksState: StateFlow<UiState<List<UserBlock>>> =
         repository.observeMyBlocks(currentUserId)
             .toUiStateFlow(fallbackError = "Failed to load safety blocks")
@@ -335,40 +376,42 @@ class PgpSocialViewModel(
 
     val walletSummaryState: StateFlow<WalletSummary> =
         combine(
-            repository.observeCreatorEarnings(currentUserId),
-            repository.observePayoutRequests(currentUserId)
-        ) { events, requests ->
+            earningsState,
+            payoutsState,
+            myPostsState
+        ) { earningsUi, payoutsUi, myPostsUi ->
+            val events = (earningsUi as? UiState.Success)?.data.orEmpty()
+            val requests = (payoutsUi as? UiState.Success)?.data.orEmpty()
+            val myPosts = (myPostsUi as? UiState.Success)?.data.orEmpty()
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             val byDate = events.groupBy { it.dateKey }
             // Enforce hard P100.00 (10,000 thebe) cap per 24-hour cycle
             val todayEvents = byDate[today].orEmpty()
-            val todayThebe = todayEvents.sumOf { it.amountThebe }.coerceAtMost(10_000)
+            val todayThebe = todayEvents.sumOf { it.amountThebe.coerceAtLeast(0) }.coerceAtMost(10_000)
             val totalEarnedThebe = byDate.values.sumOf { dayList ->
-                dayList.sumOf { it.amountThebe }.coerceAtMost(10_000)
+                dayList.sumOf { it.amountThebe.coerceAtLeast(0) }.coerceAtMost(10_000)
             }
-            val totalRequestedThebe = requests.sumOf { it.amountThebe }
+            val totalRequestedThebe = requests.sumOf { it.amountThebe.coerceAtLeast(0) }
             val available = (totalEarnedThebe - totalRequestedThebe).coerceAtLeast(0)
+            val postVerifiedLikes = myPosts.sumOf { it.verifiedLikeCount.coerceAtLeast(0) }
+            val loadError = (earningsUi as? UiState.Error)?.message
+                ?: (payoutsUi as? UiState.Error)?.message
             WalletSummary(
                 todayThebe = todayThebe,
                 dailyCapThebe = 10_000,
                 totalEarnedThebe = totalEarnedThebe,
                 totalRequestedThebe = totalRequestedThebe,
                 availableThebe = available,
-                todayPaidLikesCount = todayEvents.size
+                todayPaidLikesCount = todayEvents.size,
+                totalPaidLikesCount = events.size,
+                postVerifiedLikesCount = postVerifiedLikes,
+                loadError = loadError
             )
-        }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.w(TAG, "Wallet summary error", firestoreError ?: error)
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = WalletSummary(0, 10_000, 0, 0, 0, 0)
-            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = WalletSummary(0, 10_000, 0, 0, 0, 0)
+        )
 
     val analyticsSummaryState: StateFlow<AnalyticsSummary> =
         combine(
@@ -421,6 +464,15 @@ class PgpSocialViewModel(
 
     private val _deleteAccountState = MutableStateFlow<DeleteAccountState>(DeleteAccountState.Idle)
     val deleteAccountState: StateFlow<DeleteAccountState> = _deleteAccountState.asStateFlow()
+
+    private val _helpMessages = MutableStateFlow<List<HelpChatMessage>>(emptyList())
+    val helpMessages: StateFlow<List<HelpChatMessage>> = _helpMessages.asStateFlow()
+
+    private val _helpGenerating = MutableStateFlow(false)
+    val helpGenerating: StateFlow<Boolean> = _helpGenerating.asStateFlow()
+
+    private val _helpError = MutableStateFlow<HelpErrorBanner?>(null)
+    val helpError: StateFlow<HelpErrorBanner?> = _helpError.asStateFlow()
 
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
@@ -689,6 +741,10 @@ class PgpSocialViewModel(
                 emulatorPreviewMode = emulatorPreviewMode
             )
             moderationResult.onSuccess { outcome ->
+                val usedOnDevice = outcome.reason.contains("On-Device", ignoreCase = true)
+                if (!usedOnDevice) {
+                    onAppCheckSuccess()
+                }
                 if (!outcome.approved || !outcome.faceMatchPassed || !outcome.safetyPassed || !outcome.antiSpoofPassed) {
                     _publishState.value = PostPublishState.Rejected(outcome)
                     _bannerMessage.value = if (!outcome.faceMatchPassed) {
@@ -740,11 +796,24 @@ class PgpSocialViewModel(
                 val videoClipBase64 = encodedVideoPayload.first
                 val videoChunksBase64 = encodedVideoPayload.second
 
-                val clipFramesBase64 = if (isVideo && videoClipBase64 == null && videoChunksBase64.isEmpty() && capturedFrames.isNotEmpty()) {
+                val clipFramesBase64 = if (isVideo && capturedFrames.isNotEmpty()) {
                     withContext(Dispatchers.Default) {
-                        capturedFrames.take(12).mapNotNull { bmp ->
-                            BitmapUtils.toBase64DataUri(bmp, maxDimension = 220, quality = 50)
-                                .takeIf { it.length <= 28_000 }
+                        val hasFullMp4 = videoClipBase64 != null || videoChunksBase64.isNotEmpty()
+                        val targetCount = if (hasFullMp4) 4 else 12
+                        val maxDim = if (hasFullMp4) 200 else 220
+                        val jpegQuality = if (hasFullMp4) 45 else 50
+                        val maxEncodedChars = if (hasFullMp4) 20_000 else 28_000
+                        val sourceFrames = if (hasFullMp4 && capturedFrames.size > targetCount) {
+                            (0 until targetCount).map { idx ->
+                                val srcIdx = (idx * (capturedFrames.size - 1)) / (targetCount - 1)
+                                capturedFrames[srcIdx]
+                            }
+                        } else {
+                            capturedFrames.take(targetCount)
+                        }
+                        sourceFrames.mapNotNull { bmp ->
+                            BitmapUtils.toBase64DataUri(bmp, maxDimension = maxDim, quality = jpegQuality)
+                                .takeIf { it.length <= maxEncodedChars }
                         }
                     }
                 } else {
@@ -790,6 +859,18 @@ class PgpSocialViewModel(
                 }
 
                 val postId = repository.generatePostId()
+                // Persist local media BEFORE writing to Firestore so the Feed listener
+                // immediately finds the local MP4 & audio the instant the post appears.
+                if (isVideo && !videoFilePath.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        onPersistLocalClip(postId)
+                    }
+                }
+                if (!audioFilePath.isNullOrBlank() && audioChunksBase64.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        onPersistLocalAudio(postId)
+                    }
+                }
                 val publishResult = repository.publishVerifiedPost(
                     profile = profile,
                     caption = caption,
@@ -815,12 +896,6 @@ class PgpSocialViewModel(
                     postId = postId
                 )
                 publishResult.onSuccess { published ->
-                    if (isVideo && !videoFilePath.isNullOrBlank()) {
-                        onPersistLocalClip(published.postId)
-                    }
-                    if (!audioFilePath.isNullOrBlank() && audioChunksBase64.isNotEmpty()) {
-                        onPersistLocalAudio(published.postId)
-                    }
                     if (capturedLocation != null) {
                         repository.upsertSafetyCheckIn(
                             profile = profile,
@@ -849,10 +924,24 @@ class PgpSocialViewModel(
                     )
                 }
             }.onFailure { err ->
-                _publishState.value = PostPublishState.Error(
-                    err.localizedMessage ?: "Content moderation check failed."
-                )
+                if (err is AppCheckVerificationException) {
+                    onAppCheckFailure(err.rawDetail, err.isThrottleOrAttestationFailure)
+                    _publishState.value = PostPublishState.Error(
+                        message = err.localizedMessage ?: "Firebase App Check verification failed.",
+                        isAppCheckError = true
+                    )
+                } else {
+                    _publishState.value = PostPublishState.Error(
+                        err.localizedMessage ?: "Content moderation check failed."
+                    )
+                }
             }
+        }
+    }
+
+    fun testAppCheckConnection() {
+        viewModelScope.launch {
+            onProbeAppCheck()
         }
     }
 
@@ -942,7 +1031,7 @@ class PgpSocialViewModel(
             val res = repository.likePostWithAntiFarm(post, profile)
             res.onSuccess { credited ->
                 _bannerMessage.value = when {
-                    post.creatorId == profile.userId -> "Liked your own post."
+                    post.creatorId == profile.userId -> "Liked your own post — self-likes don't earn P0.50 (anti-farm rule)."
                     credited -> "Verified like sent! +P0.50 credited from ad pool."
                     else -> "Already liked or daily creator anti-farm limit reached."
                 }
@@ -1118,11 +1207,168 @@ class PgpSocialViewModel(
         viewModelScope.launch {
             val res = repository.submitPayoutRequest(profile, provider, destinationPhone, amountThebe)
             res.onSuccess {
-                _bannerMessage.value = "P${amountThebe / 100}.${(amountThebe % 100).toString().padStart(2, '0')} queued via ${provider.displayName}."
+                _bannerMessage.value = "P${amountThebe / 100}.${(amountThebe % 100).toString().padStart(2, '0')} queued via ${provider.displayName}. Admin has been notified."
             }.onFailure { err ->
                 _bannerMessage.value = err.localizedMessage ?: "Payout request failed."
             }
         }
+    }
+
+    fun resolveAdminAlertAsCeo(alertId: String, note: String = "Settled / handled by CEO") {
+        viewModelScope.launch {
+            repository.resolveAdminAlertAsCeo(alertId, note).onSuccess {
+                _bannerMessage.value = "Alert marked as handled."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Could not update alert."
+            }
+        }
+    }
+
+    fun checkForAppUpdate(currentVersionCode: Int, onUpdateFound: (AppReleaseConfig) -> Unit = {}) {
+        if (_isCheckingForUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingForUpdate.value = true
+            try {
+                repository.fetchLatestAppReleaseOnce().onSuccess { release ->
+                    if (release != null && release.isNewerThan(currentVersionCode)) {
+                        _bannerMessage.value = "Update available: PGP Social v${release.latestVersionName}!"
+                        onUpdateFound(release)
+                    } else {
+                        _bannerMessage.value = "You're already on the latest version of PGP Social."
+                    }
+                }.onFailure { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Could not check for updates right now."
+                }
+            } finally {
+                _isCheckingForUpdate.value = false
+            }
+        }
+    }
+
+    fun publishAppReleaseAsCeo(
+        versionCode: Int,
+        versionName: String,
+        downloadUrl: String,
+        releaseNotes: String,
+        forceUpdate: Boolean,
+        onPublished: () -> Unit = {}
+    ) {
+        if (_isPublishingRelease.value) return
+        viewModelScope.launch {
+            _isPublishingRelease.value = true
+            try {
+                repository.publishAppReleaseAsCeo(
+                    versionCode = versionCode,
+                    versionName = versionName,
+                    downloadUrl = downloadUrl,
+                    releaseNotes = releaseNotes,
+                    forceUpdate = forceUpdate
+                ).onSuccess {
+                    _bannerMessage.value = "Update v$versionName (Build $versionCode) published to all users!"
+                    onPublished()
+                }.onFailure { err ->
+                    _bannerMessage.value = err.localizedMessage ?: "Could not publish app update."
+                }
+            } finally {
+                _isPublishingRelease.value = false
+            }
+        }
+    }
+
+    fun askHelpAssistant(
+        context: android.content.Context,
+        question: String,
+        userCity: String,
+        isVerified: Boolean,
+        attachedImageBase64: String? = null
+    ) {
+        val cleaned = question.trim()
+        if ((cleaned.isEmpty() && attachedImageBase64.isNullOrBlank()) || _helpGenerating.value) return
+        val priorHistory = _helpMessages.value
+        val userMsgId = "u_${System.currentTimeMillis()}"
+        val aiMsgId = "a_${System.currentTimeMillis() + 1}"
+        val displayQuestion = cleaned.ifBlank { "Help me with this photo" }
+        val usedPersonalAdminKey = isCeo && com.example.data.GeminiKeyStore.hasAdminPersonalKey(context)
+
+        _helpError.value = null
+        _helpGenerating.value = true
+        _helpMessages.value = priorHistory + listOf(
+            HelpChatMessage(
+                id = userMsgId,
+                isUser = true,
+                text = displayQuestion,
+                attachedImageBase64 = attachedImageBase64
+            ),
+            HelpChatMessage(id = aiMsgId, isUser = false, text = "", isStreaming = true)
+        )
+
+        viewModelScope.launch {
+            try {
+                helpRepository.streamHelpAnswer(
+                    context = context.applicationContext,
+                    question = displayQuestion,
+                    recentHistory = priorHistory,
+                    userCity = userCity,
+                    isVerified = isVerified,
+                    isCeo = isCeo,
+                    attachedImageBase64 = attachedImageBase64
+                ).collect { partialText ->
+                    _helpMessages.value = _helpMessages.value.map { msg ->
+                        if (msg.id == aiMsgId) msg.copy(text = partialText, isStreaming = true) else msg
+                    }
+                }
+                if (!usedPersonalAdminKey) {
+                    onAppCheckSuccess()
+                }
+                _helpMessages.value = _helpMessages.value.map { msg ->
+                    if (msg.id == aiMsgId) msg.copy(isStreaming = false) else msg
+                }
+            } catch (e: CancellationException) {
+                _helpMessages.value = _helpMessages.value.filterNot { it.id == aiMsgId && it.text.isBlank() }
+                    .map { msg -> if (msg.id == aiMsgId) msg.copy(isStreaming = false) else msg }
+                throw e
+            } catch (e: AppCheckVerificationException) {
+                onAppCheckFailure(e.rawDetail, e.isThrottleOrAttestationFailure)
+                _helpMessages.value = _helpMessages.value.filterNot { it.id == aiMsgId && it.text.isBlank() }
+                    .map { msg -> if (msg.id == aiMsgId) msg.copy(isStreaming = false) else msg }
+                _helpError.value = HelpErrorBanner(
+                    message = if (isCeo) {
+                        e.localizedMessage ?: "Admin notice: Keyless Firebase AI needs App Check finished."
+                    } else {
+                        "Gemini is warming up right now. Please try again later or browse the Instant Self-Help Guides below."
+                    },
+                    isAppCheckError = isCeo,
+                    isGeminiKeyError = false
+                )
+            } catch (e: com.example.data.GeminiApiException) {
+                _helpMessages.value = _helpMessages.value.filterNot { it.id == aiMsgId && it.text.isBlank() }
+                    .map { msg -> if (msg.id == aiMsgId) msg.copy(isStreaming = false) else msg }
+                _helpError.value = HelpErrorBanner(
+                    message = if (isCeo) e.friendlyMessage else "Gemini could not respond right now. Please try again.",
+                    isAppCheckError = false,
+                    isGeminiKeyError = isCeo && e.isKeyMissingOrInvalid
+                )
+            } catch (e: Exception) {
+                _helpMessages.value = _helpMessages.value.filterNot { it.id == aiMsgId && it.text.isBlank() }
+                    .map { msg -> if (msg.id == aiMsgId) msg.copy(isStreaming = false) else msg }
+                _helpError.value = HelpErrorBanner(
+                    message = e.localizedMessage ?: "Could not reach Gemini. Check your connection and retry.",
+                    isAppCheckError = false,
+                    isGeminiKeyError = false
+                )
+            } finally {
+                _helpGenerating.value = false
+            }
+        }
+    }
+
+    fun clearHelpChat() {
+        _helpMessages.value = emptyList()
+        _helpError.value = null
+    }
+
+    fun dismissHelpError() {
+        _helpError.value = null
     }
 
     private companion object {

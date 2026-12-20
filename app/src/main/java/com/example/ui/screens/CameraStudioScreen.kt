@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -65,9 +66,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.firebase.AppCheckConfigSnapshot
+import com.example.firebase.AppCheckHealthState
+import com.example.firebase.readAppCheckConfigSnapshot
 import com.example.model.CreatorSpecialty
 import com.example.model.MediaType
 import com.example.model.UserPrivateProfile
+import com.example.ui.components.AppCheckSetupBottomSheet
+import com.example.ui.components.AppCheckStatusBanner
 import com.example.ui.components.ImportMusicPickerCard
 import com.example.ui.components.LiveCameraCaptureBox
 import com.example.ui.components.LiveClipPlayer
@@ -111,10 +117,19 @@ fun CameraStudioScreen(
     onResetState: () -> Unit,
     onPostPublished: () -> Unit,
     onOpenVerification: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
+    appCheckHealthState: AppCheckHealthState = AppCheckHealthState.Ready,
+    appCheckConfig: AppCheckConfigSnapshot? = null,
+    onTestAppCheckConnection: () -> Unit = {},
+    onCopyFeedback: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val resolvedAppCheckConfig = remember(context, appCheckConfig) {
+        appCheckConfig ?: readAppCheckConfigSnapshot(context)
+    }
+    var showAppCheckSheet by remember { mutableStateOf(false) }
     val isEmulator = remember { DeviceEnvironment.isAndroidEmulator() }
     var emulatorPreviewMode by remember(isEmulator) { mutableStateOf(isEmulator) }
     var isVideoClipMode by remember { mutableStateOf(false) }
@@ -209,10 +224,37 @@ fun CameraStudioScreen(
                         color = StudioOnSurface
                     )
                     Text(
-                        text = "Gallery uploads disabled. AI verifies your face against your Omang verification face — mismatched faces are automatically deleted.",
+                        text = "Matches your live face against your verified selfie using built-in on-device ML Kit (plus Gemini AI when connected).",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFA9BDD0)
                     )
+                }
+                Surface(
+                    onClick = onOpenHelp,
+                    color = PgpBadgeYellow,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("studio_header_help_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SupportAgent,
+                            contentDescription = "Open Help & Gemini AI",
+                            tint = PgpBadgeInk,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Help",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = PgpBadgeInk,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -257,11 +299,14 @@ fun CameraStudioScreen(
 
         if (capturedFrames.isEmpty() && capturedVideoPath == null) {
             LiveCameraCaptureBox(
-                title = if (isVideoClipMode) "Live Video (Up to 3 min)" else "Live Moment",
+                title = if (isVideoClipMode) "TikTok-Style Clip" else "Live Moment",
                 subtitle = "Keep your verified face visible (${if (groupVideoRuleEnabled && isVideoClipMode) "30%+ group rule" else "primary face match"})",
                 defaultFrontCamera = true,
                 allowVideoClipMode = true,
                 isVideoClipMode = isVideoClipMode,
+                backingMusicFile = importedTrack?.localFile,
+                backingMusicTitle = musicTitle.trim().ifBlank { importedTrack?.title.orEmpty() }.takeIf { it.isNotBlank() },
+                backingMusicVolumePercent = musicVolumePercent,
                 onToggleVideoClipMode = {
                     isVideoClipMode = it
                     capturedVideoSeconds = 0
@@ -288,7 +333,7 @@ fun CameraStudioScreen(
                         onResetState()
                     }
                 },
-                modifier = Modifier.height(400.dp)
+                modifier = Modifier.height(if (isVideoClipMode) 520.dp else 400.dp)
             )
         } else {
             Card(
@@ -731,17 +776,37 @@ fun CameraStudioScreen(
                 }
             }
             is PostPublishState.Error -> {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = publishState.message,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                if (publishState.isAppCheckError) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppCheckStatusBanner(
+                            healthState = appCheckHealthState,
+                            fallbackMessage = null,
+                            onOpenSetupSheet = { showAppCheckSheet = true },
+                            onTestConnection = onTestAppCheckConnection
+                        )
+                        OutlinedButton(
+                            onClick = onOpenHelp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("studio_open_help_button")
+                        ) {
+                            Text("Open Help & Offline Guides", color = StudioOnSurface)
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = publishState.message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
                 }
             }
             is PostPublishState.Published -> {
@@ -758,12 +823,17 @@ fun CameraStudioScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF4ADE80))
                             Spacer(Modifier.width(8.dp))
+                            val usedOnDevice = publishState.outcome.reason.contains("On-Device", ignoreCase = true)
                             val catSpec = CreatorSpecialty.fromFirestoreValue(publishState.outcome.detectedCategory)
                             val catNote = if (publishState.outcome.categoryMatchesClip && catSpec != null) {
                                 " • ${catSpec.label}"
                             } else ""
                             Text(
-                                text = "Published! Face Match ${publishState.outcome.facePresencePercent}%$catNote",
+                                text = if (usedOnDevice) {
+                                    "Published (On-Device Face Match)! ${publishState.outcome.facePresencePercent}%$catNote"
+                                } else {
+                                    "Published! Face Match ${publishState.outcome.facePresencePercent}%$catNote"
+                                },
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall
                             )
@@ -795,5 +865,15 @@ fun CameraStudioScreen(
             }
             else -> Unit
         }
+    }
+
+    if (showAppCheckSheet) {
+        AppCheckSetupBottomSheet(
+            snapshot = resolvedAppCheckConfig,
+            healthState = appCheckHealthState,
+            onTestConnection = onTestAppCheckConnection,
+            onCopyFeedback = onCopyFeedback,
+            onDismiss = { showAppCheckSheet = false }
+        )
     }
 }

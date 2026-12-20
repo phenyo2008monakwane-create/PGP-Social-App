@@ -1,0 +1,37 @@
+PGP Social v3.6 (Build 18) — Download & Admin Updates
+====================================================
+
+File: APK_DOWNLOAD/PGP-Social-v3.6-Build18.apk
+Version: 3.6 (Build 18)
+Package: com.aistudio.pgpsocial.bwkgtq
+
+What's New in v3.6
+------------------
+1. Admin Payment & Important Event Alerts:
+   - Whenever any user requests a Botswana mobile money payout
+     (Orange Money, MyZaka, or Smega), the CEO Admin immediately
+     gets a live Android notification, snackbar, tab badge, and an
+     entry in the Reports & Safety Hub with a "Mark Settled" button.
+   - Important events (new Omang Yellow-Badge verifications and
+     permanent account deletions) also notify the CEO Admin.
+   - Only the verified CEO account can read or manage these alerts.
+
+2. Straight-From-the-App Updates (All Users + CEO Publisher):
+   - In Reports & Safety Hub, the CEO Admin has a new "Publish In-App
+     Update" card. Paste a new HTTPS download link (Google Drive,
+     download page, or Play Store), enter the new version and build
+     number, add short release notes, and tap Publish.
+   - Every user's app automatically shows an "Update Available" popup
+     and notification, plus an "App Updates" card inside Profile with
+     a "Check for Updates" button.
+   - Tapping "Update Now" opens the safe HTTPS link directly (no
+     high-risk Android install permission required).
+
+3. Updated Founder & CEO Badge:
+   - Your admin role badge now displays "FOUNDER & CEO" across your
+     Profile, Feed posts, Analytics, and Members Directory.
+
+How to Install
+--------------
+- Install APK_DOWNLOAD/PGP-Social-v3.6-Build18.apk directly over v3.5 — your
+  account, verified badge, and posts stay safe.

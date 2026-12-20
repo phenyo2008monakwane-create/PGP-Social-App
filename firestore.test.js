@@ -764,5 +764,158 @@ test("Posts allow Botswana & YouTube Music metadata, CEO moderates & removes rep
   await assertSucceeds(aliceDb.collection("deviceLocks").doc(deviceLockId).delete());
 });
 
+test("adminAlerts enforces CEO-only reads, valid payout pairing, and CEO resolution", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ceoDb = testEnv
+    .authenticatedContext("ceo_uid_1", {
+      email: "phenyoyaonemonakwane@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+
+  const now = pastDate();
+
+  // Unauthenticated and non-CEO cannot read adminAlerts
+  await assertFails(unauthDb.collection("adminAlerts").get());
+  await assertFails(aliceDb.collection("adminAlerts").get());
+  await assertFails(bobDb.collection("adminAlerts").get());
+
+  // Fake PAYOUT_REQUEST alert WITHOUT a matching payoutRequest doc MUST FAIL
+  await assertFails(
+    aliceDb.collection("adminAlerts").doc("fake_payout_alert").set({
+      alertType: "PAYOUT_REQUEST",
+      title: "Payment Request: P25.00 (Orange Money)",
+      message: "Alice requested P25.00 to +26771234567.",
+      actorUserId: ALICE_UID,
+      actorName: "Alice BW",
+      actorHandle: "alice_bw",
+      amountThebe: 2500,
+      payoutProvider: "ORANGE_MONEY",
+      destinationPhone: "+26771234567",
+      referenceId: "missing_req_1",
+      status: "OPEN",
+      createdAt: now,
+    })
+  );
+
+  // Real atomic batch creating payoutRequest + PAYOUT_REQUEST adminAlert SUCCEEDS
+  const batch = aliceDb.batch();
+  batch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payoutRequests").doc("req_real_1"),
+    {
+      userId: ALICE_UID,
+      provider: "ORANGE_MONEY",
+      destinationPhone: "+26771234567",
+      amountThebe: 2500,
+      guardianApproved: true,
+      status: "PENDING_SETTLEMENT",
+      createdAt: now,
+    }
+  );
+  batch.set(aliceDb.collection("adminAlerts").doc("real_payout_alert"), {
+    alertType: "PAYOUT_REQUEST",
+    title: "Payment Request: P25.00 (Orange Money)",
+    message: "Alice BW (@alice_bw) requested P25.00 to +26771234567 via Orange Money.",
+    actorUserId: ALICE_UID,
+    actorName: "Alice BW",
+    actorHandle: "alice_bw",
+    amountThebe: 2500,
+    payoutProvider: "ORANGE_MONEY",
+    destinationPhone: "+26771234567",
+    referenceId: "req_real_1",
+    status: "OPEN",
+    createdAt: now,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Bob cannot spoof Alice's actorUserId or resolve alerts
+  await assertFails(
+    bobDb.collection("adminAlerts").doc("spoof_alert").set({
+      alertType: "IDENTITY_VERIFIED",
+      title: "New Omang Verified Creator",
+      message: "Spoofed alert",
+      actorUserId: ALICE_UID,
+      actorName: "Alice",
+      actorHandle: "alice",
+      status: "OPEN",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("adminAlerts").doc("real_payout_alert").update({
+      status: "RESOLVED",
+      adminNote: "Trying to resolve",
+      resolvedAt: pastDate(500),
+    })
+  );
+
+  // CEO CAN list and resolve adminAlerts
+  await assertSucceeds(ceoDb.collection("adminAlerts").get());
+  await assertSucceeds(
+    ceoDb.collection("adminAlerts").doc("real_payout_alert").update({
+      status: "RESOLVED",
+      adminNote: "Paid via Orange Money",
+      resolvedAt: pastDate(500),
+    })
+  );
+});
+
+test("appConfig/latestRelease allows signed-in reads and CEO-only HTTPS publishes", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ceoDb = testEnv
+    .authenticatedContext("ceo_uid_1", {
+      email: "phenyoyaonemonakwane@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const now = pastDate();
+
+  // Unauthenticated denied; regular user cannot publish or list
+  await assertFails(unauthDb.collection("appConfig").doc("latestRelease").get());
+  await assertFails(aliceDb.collection("appConfig").get());
+  await assertFails(
+    aliceDb.collection("appConfig").doc("latestRelease").set({
+      latestVersionCode: 19,
+      latestVersionName: "3.7",
+      downloadUrl: "https://example.com/pgp-social-v3.7.apk",
+      releaseNotes: "Fake update",
+      forceUpdate: false,
+      publishedBy: ALICE_UID,
+      updatedAt: now,
+    })
+  );
+
+  // CEO cannot publish non-HTTPS link
+  await assertFails(
+    ceoDb.collection("appConfig").doc("latestRelease").set({
+      latestVersionCode: 19,
+      latestVersionName: "3.7",
+      downloadUrl: "http://insecure.example.com/app.apk",
+      releaseNotes: "Insecure link",
+      forceUpdate: false,
+      publishedBy: "ceo_uid_1",
+      updatedAt: now,
+    })
+  );
+
+  // CEO CAN publish valid HTTPS release; signed-in Alice CAN read it
+  await assertSucceeds(
+    ceoDb.collection("appConfig").doc("latestRelease").set({
+      latestVersionCode: 19,
+      latestVersionName: "3.7",
+      downloadUrl: "https://drive.google.com/file/d/example/view",
+      releaseNotes: "Faster feed and payout alerts.",
+      forceUpdate: false,
+      publishedBy: "ceo_uid_1",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("appConfig").doc("latestRelease").get());
+});
+
+
 
 

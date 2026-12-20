@@ -124,17 +124,24 @@ fun WalletPayoutsScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = BotswanaSkyBlue)
                             Spacer(Modifier.width(8.dp))
-                            Text("Pula Earnings Ledger", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Pula Earnings Ledger",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2
+                            )
                         }
                         Surface(color = PgpBadgeYellow, shape = RoundedCornerShape(8.dp)) {
                             Text(
-                                text = "50% Ad-Pool Funded",
+                                text = "50% Ad-Pool",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = PgpBadgeInk,
                                 fontWeight = FontWeight.Bold,
@@ -154,6 +161,11 @@ fun WalletPayoutsScreen(
                                 style = MaterialTheme.typography.displayLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            Text(
+                                text = "All-time: ${walletSummary.totalPaidLikesCount} paid (${formatPulaCurrency(walletSummary.totalEarnedThebe)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Today (24h Cap P100.00)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -163,7 +175,7 @@ fun WalletPayoutsScreen(
                                 color = VerifiedEmerald
                             )
                             Text(
-                                text = "${walletSummary.todayPaidLikesCount} anti-farm verified likes today",
+                                text = "${walletSummary.todayPaidLikesCount} paid likes today",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -181,8 +193,40 @@ fun WalletPayoutsScreen(
                             .clip(RoundedCornerShape(4.dp))
                     )
 
+                    if (walletSummary.loadError != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wallet_load_error_banner")
+                        ) {
+                            Text(
+                                text = "Could not load earnings ledger: ${walletSummary.loadError}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (walletSummary.postVerifiedLikesCount > walletSummary.totalPaidLikesCount) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wallet_verified_likes_breakdown")
+                        ) {
+                            Text(
+                                text = "Your posts have ${walletSummary.postVerifiedLikesCount} verified likes (${walletSummary.totalPaidLikesCount} paid in ledger). Only likes from other Yellow-Badged users earn P0.50 — self-likes and repeats beyond 2 per supporter/day do not pay.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     Text(
-                        text = "Only Yellow-Badged likes earn P0.50 (max 2 paid likes per supporter/day). Minimum withdrawal: P20.00.",
+                        text = "Only Yellow-Badged likes from other users earn P0.50 (max 2 paid likes per supporter/day). Minimum withdrawal: P20.00.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

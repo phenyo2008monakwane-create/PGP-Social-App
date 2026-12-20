@@ -3,7 +3,9 @@ package com.example.data
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.BuildConfig
+import com.example.firebase.AppCheckDiagnosticsStore
 import com.example.firebase.activeAppCheckProviderLabel
+import com.example.firebase.currentAppVersionLabel
 import com.example.firebase.lastAppCheckError
 import com.example.model.CreatorSpecialty
 import com.example.model.IdentityVerificationOutcome
@@ -31,7 +33,17 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
-class AiModerationRepository {
+class AppCheckVerificationException(
+    val rawDetail: String,
+    val providerLabel: String,
+    val isThrottleOrAttestationFailure: Boolean,
+    friendlyMessage: String,
+    cause: Throwable? = null
+) : Exception(friendlyMessage, cause)
+
+class AiModerationRepository(
+    private val onDeviceFaceVerifier: OnDeviceFaceVerifier = OnDeviceFaceVerifier()
+) {
 
     private val verificationSchema = Schema.obj(
         properties = mapOf(
@@ -119,11 +131,14 @@ class AiModerationRepository {
     }
 
     private fun toFriendlyAiError(e: Exception, defaultContext: String): Exception {
+        if (e is AppCheckVerificationException) {
+            return e
+        }
         if (isAppCheckFailure(e)) {
             val baseReason = e.localizedMessage ?: "attestation error"
             val initError = lastAppCheckError
                 ?.takeIf { it.isNotBlank() && !baseReason.contains(it, ignoreCase = true) }
-            val detailSuffix = if (initError != null) " • Token detail: $initError" else ""
+            val combinedRaw = if (initError != null) "$baseReason • $initError" else baseReason
             val hint = when (activeAppCheckProviderLabel) {
                 "Debug (unregistered)" ->
                     "Register this device's debug token in Firebase Console -> App Check -> Manage debug tokens."
@@ -132,10 +147,14 @@ class AiModerationRepository {
                 else ->
                     "Confirm Firebase AI Setup or retry in a moment."
             }
-            return Exception(
-                "Firebase App Check verification failed on v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) " +
-                    "via $activeAppCheckProviderLabel ($baseReason$detailSuffix). $hint",
-                e
+            val friendly = "Firebase App Check verification failed on ${currentAppVersionLabel()} " +
+                "via $activeAppCheckProviderLabel ($combinedRaw). $hint"
+            return AppCheckVerificationException(
+                rawDetail = combinedRaw,
+                providerLabel = activeAppCheckProviderLabel,
+                isThrottleOrAttestationFailure = AppCheckDiagnosticsStore.isHardAttestationOrThrottleMessage(combinedRaw),
+                friendlyMessage = friendly,
+                cause = e
             )
         }
         return e.takeIf { !it.message.isNullOrBlank() } ?: Exception(defaultContext, e)
@@ -146,6 +165,16 @@ class AiModerationRepository {
         fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
+        val remainingCooldown = AppCheckDiagnosticsStore.remainingCooldownSeconds()
+        if (remainingCooldown > 0L) {
+            val lastErr = lastAppCheckError ?: "App Check cooldown active"
+            throw AppCheckVerificationException(
+                rawDetail = lastErr,
+                providerLabel = activeAppCheckProviderLabel,
+                isThrottleOrAttestationFailure = true,
+                friendlyMessage = "App Check is cooling down for ${remainingCooldown}s to prevent Firebase rate limits. Tap Fix Setup (3 Steps) to verify your Console key."
+            )
+        }
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
@@ -273,13 +302,29 @@ class AiModerationRepository {
             )
             Result.success(outcome)
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Identity verification timed out", e)
-            Result.failure(Exception("Verification timed out. Check your connection and try again.", e))
+            Log.w(TAG, "Identity verification timed out; running on-device ML Kit face verifier", e)
+            Result.success(
+                onDeviceFaceVerifier.verifyOmangAndSelfie(
+                    omangBitmap = omangBitmap,
+                    selfieFrames = selfieFrames,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Identity verification failed", e)
-            Result.failure(toFriendlyAiError(e, "AI verification service failed."))
+            if (isAppCheckFailure(e) || e is AppCheckVerificationException) {
+                Log.w(TAG, "App Check blocked cloud identity check; running on-device ML Kit face verifier", e)
+                val outcome = onDeviceFaceVerifier.verifyOmangAndSelfie(
+                    omangBitmap = omangBitmap,
+                    selfieFrames = selfieFrames,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+                Result.success(outcome)
+            } else {
+                Log.e(TAG, "Identity verification failed", e)
+                Result.failure(toFriendlyAiError(e, "AI verification service failed."))
+            }
         }
     }
 
@@ -384,13 +429,35 @@ class AiModerationRepository {
             )
             Result.success(outcome)
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Post moderation timed out", e)
-            Result.failure(Exception("Safety check timed out. Please try again.", e))
+            Log.w(TAG, "Post moderation timed out; running on-device ML Kit face verifier", e)
+            Result.success(
+                onDeviceFaceVerifier.verifyPostMedia(
+                    capturedFrames = capturedFrames,
+                    ownerSelfieBitmap = ownerSelfieBitmap,
+                    isVideoClip = isVideoClip,
+                    groupVideoRuleEnabled = groupVideoRuleEnabled,
+                    caption = caption,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Post moderation failed", e)
-            Result.failure(toFriendlyAiError(e, "Content moderation check failed."))
+            if (isAppCheckFailure(e) || e is AppCheckVerificationException) {
+                Log.w(TAG, "App Check blocked cloud post moderation; running on-device ML Kit face verifier", e)
+                val outcome = onDeviceFaceVerifier.verifyPostMedia(
+                    capturedFrames = capturedFrames,
+                    ownerSelfieBitmap = ownerSelfieBitmap,
+                    isVideoClip = isVideoClip,
+                    groupVideoRuleEnabled = groupVideoRuleEnabled,
+                    caption = caption,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+                Result.success(outcome)
+            } else {
+                Log.e(TAG, "Post moderation failed", e)
+                Result.failure(toFriendlyAiError(e, "Content moderation check failed."))
+            }
         }
     }
 
@@ -470,13 +537,31 @@ class AiModerationRepository {
             )
             Result.success(outcome)
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Profile photo check timed out", e)
-            Result.failure(Exception("Photo safety check timed out. Please try again.", e))
+            Log.w(TAG, "Profile photo check timed out; running on-device ML Kit face verifier", e)
+            Result.success(
+                onDeviceFaceVerifier.verifyProfilePhoto(
+                    photoBitmap = photoBitmap,
+                    verifiedSelfieBitmap = verifiedSelfieBitmap,
+                    enforceFaceMatch = enforceFaceMatch,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Profile photo moderation failed", e)
-            Result.failure(toFriendlyAiError(e, "Profile photo check failed."))
+            if (isAppCheckFailure(e) || e is AppCheckVerificationException) {
+                Log.w(TAG, "App Check blocked cloud profile photo check; running on-device ML Kit face verifier", e)
+                val outcome = onDeviceFaceVerifier.verifyProfilePhoto(
+                    photoBitmap = photoBitmap,
+                    verifiedSelfieBitmap = verifiedSelfieBitmap,
+                    enforceFaceMatch = enforceFaceMatch,
+                    emulatorPreviewMode = emulatorPreviewMode
+                )
+                Result.success(outcome)
+            } else {
+                Log.e(TAG, "Profile photo moderation failed", e)
+                Result.failure(toFriendlyAiError(e, "Profile photo check failed."))
+            }
         }
     }
 

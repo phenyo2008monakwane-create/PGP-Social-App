@@ -302,3 +302,55 @@ data class PostModerationOutcome(
     val detectedCategory: String? = null,
     val categoryMatchesClip: Boolean = false
 )
+
+enum class AdminAlertType(val label: String, val firestoreValue: String) {
+    PAYOUT_REQUEST("Payment Request", "PAYOUT_REQUEST"),
+    IDENTITY_VERIFIED("Omang Verified", "IDENTITY_VERIFIED"),
+    ACCOUNT_DELETED("Account Deleted", "ACCOUNT_DELETED"),
+    IMPORTANT_EVENT("Important Alert", "IMPORTANT_EVENT");
+
+    companion object {
+        fun fromFirestoreValue(value: String?): AdminAlertType =
+            entries.firstOrNull { it.firestoreValue.equals(value?.trim(), ignoreCase = true) }
+                ?: IMPORTANT_EVENT
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class AdminAlert(
+    @DocumentId val id: String = "",
+    val alertType: String = AdminAlertType.IMPORTANT_EVENT.firestoreValue,
+    val title: String = "",
+    val message: String = "",
+    val actorUserId: String = "",
+    val actorName: String = "",
+    val actorHandle: String = "",
+    val amountThebe: Int = 0,
+    val payoutProvider: String? = null,
+    val destinationPhone: String? = null,
+    val referenceId: String? = null,
+    val status: String = "OPEN",
+    val adminNote: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val resolvedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AppReleaseConfig(
+    @DocumentId val id: String = "",
+    val latestVersionCode: Int = 0,
+    val latestVersionName: String = "",
+    val downloadUrl: String = "",
+    val releaseNotes: String = "",
+    val forceUpdate: Boolean = false,
+    val publishedBy: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isNewerThan(currentVersionCode: Int): Boolean {
+        return latestVersionCode > currentVersionCode &&
+            downloadUrl.trim().startsWith("https://", ignoreCase = true)
+    }
+}
+

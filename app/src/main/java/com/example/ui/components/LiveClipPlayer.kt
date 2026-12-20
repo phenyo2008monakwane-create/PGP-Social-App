@@ -65,6 +65,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ui.theme.PgpBadgeInk
 import com.example.ui.theme.PgpBadgeYellow
@@ -117,12 +120,16 @@ fun LiveClipPlayer(
         )
     }
     var isFetchingChunks by remember(postId, videoChunkCount) { mutableStateOf(false) }
+    var chunkDownloadFailed by remember(postId, videoChunkCount) { mutableStateOf(false) }
+    var fetchRetryNonce by remember(postId, videoChunkCount) { mutableIntStateOf(0) }
+    var mp4RetryCount by remember(decodedVideoFile?.absolutePath) { mutableIntStateOf(0) }
 
-    LaunchedEffect(localVideoFile?.absolutePath, videoClipBase64, postId, videoChunkCount) {
+    LaunchedEffect(localVideoFile?.absolutePath, videoClipBase64, postId, videoChunkCount, fetchRetryNonce) {
         val existingLocal = localVideoFile?.takeIf { it.exists() && it.length() > 1024L }
         if (existingLocal != null) {
             decodedVideoFile = existingLocal
             isFetchingChunks = false
+            chunkDownloadFailed = false
             return@LaunchedEffect
         }
         if (!videoClipBase64.isNullOrBlank()) {
@@ -150,19 +157,32 @@ fun LiveClipPlayer(
         }
         if (postId.isNotBlank() && videoChunkCount > 0) {
             val cacheFile = File(context.cacheDir, "pgp_remote_${postId}_${videoChunkCount}.mp4")
-            if (cacheFile.exists() && cacheFile.length() > 1024L) {
+            val cacheIsPlayable = withContext(Dispatchers.IO) {
+                if (!cacheFile.exists() || cacheFile.length() <= 1024L) {
+                    false
+                } else {
+                    val ok = hasPlayableMediaTrack(cacheFile)
+                    if (!ok) {
+                        cacheFile.delete()
+                    }
+                    ok
+                }
+            }
+            if (cacheIsPlayable) {
                 decodedVideoFile = cacheFile
                 isFetchingChunks = false
+                chunkDownloadFailed = false
                 return@LaunchedEffect
             }
             isFetchingChunks = true
+            chunkDownloadFailed = false
             val assembled = withContext(Dispatchers.IO) {
                 try {
                     val db = FirebaseFirestore.getInstance(
                         context.applicationContext.getString(R.string.firestore_database_id)
                     )
                     var docs = emptyList<com.google.firebase.firestore.DocumentSnapshot>()
-                    for (attempt in 0 until 6) {
+                    for (attempt in 0 until 8) {
                         val snap = db.collection("posts")
                             .document(postId)
                             .collection("videoChunks")
@@ -171,10 +191,14 @@ fun LiveClipPlayer(
                             .await()
                         docs = snap.documents
                         if (docs.size >= videoChunkCount) break
-                        delay(700L)
+                        delay(750L)
                     }
-                    if (docs.isEmpty()) return@withContext null
-                    val tmpFile = File(context.cacheDir, "pgp_remote_${postId}.tmp")
+                    // Never cache a truncated/incomplete chunk sequence as a finished MP4.
+                    if (docs.size < videoChunkCount) {
+                        Log.w("LiveClipPlayer", "Incomplete video chunks for $postId: got ${docs.size}/$videoChunkCount")
+                        return@withContext null
+                    }
+                    val tmpFile = File(context.cacheDir, "pgp_remote_${postId}_${videoChunkCount}.tmp")
                     FileOutputStream(tmpFile).use { out ->
                         docs.sortedBy { it.getLong("chunkIndex") ?: 0L }.forEach { doc ->
                             val raw = doc.getString("dataBase64") ?: return@forEach
@@ -183,7 +207,7 @@ fun LiveClipPlayer(
                         }
                         out.flush()
                     }
-                    if (tmpFile.exists() && tmpFile.length() > 1024L) {
+                    if (tmpFile.exists() && tmpFile.length() > 1024L && hasPlayableMediaTrack(tmpFile)) {
                         if (cacheFile.exists()) cacheFile.delete()
                         if (tmpFile.renameTo(cacheFile)) {
                             cacheFile
@@ -202,6 +226,9 @@ fun LiveClipPlayer(
             isFetchingChunks = false
             if (assembled != null) {
                 decodedVideoFile = assembled
+                chunkDownloadFailed = false
+            } else {
+                chunkDownloadFailed = true
             }
         }
     }
@@ -230,11 +257,11 @@ fun LiveClipPlayer(
 
     var isPlaying by remember(decodedVideoFile?.absolutePath, autoPlay) { mutableStateOf(autoPlay) }
     var isMuted by remember(decodedVideoFile?.absolutePath) { mutableStateOf(false) }
-    var mp4Failed by remember(decodedVideoFile?.absolutePath) { mutableStateOf(false) }
-    var mediaPlayer by remember(decodedVideoFile?.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
-    var isPrepared by remember(decodedVideoFile?.absolutePath) { mutableStateOf(false) }
-    var hasRenderedVideoFrame by remember(decodedVideoFile?.absolutePath) { mutableStateOf(false) }
-    var hasAudioTrack by remember(decodedVideoFile?.absolutePath) { mutableStateOf(true) }
+    var mp4Failed by remember(decodedVideoFile?.absolutePath, mp4RetryCount) { mutableStateOf(false) }
+    var mediaPlayer by remember(decodedVideoFile?.absolutePath, mp4RetryCount) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(decodedVideoFile?.absolutePath, mp4RetryCount) { mutableStateOf(false) }
+    var hasRenderedVideoFrame by remember(decodedVideoFile?.absolutePath, mp4RetryCount) { mutableStateOf(false) }
+    var hasAudioTrack by remember(decodedVideoFile?.absolutePath, mp4RetryCount) { mutableStateOf(true) }
     var isDeviceMediaMuted by remember { mutableStateOf(false) }
     var resolvedMusicFile by remember(postId, localAudioFile?.absolutePath, audioChunkCount) {
         mutableStateOf(localAudioFile?.takeIf { it.exists() && it.length() > 256L })
@@ -243,12 +270,27 @@ fun LiveClipPlayer(
 
     LaunchedEffect(externalPlayRequest) {
         if (externalPlayRequest > 0 && !isFetchingChunks) {
-            isPlaying = !isPlaying
+            val active = decodedVideoFile?.takeIf { !mp4Failed && it.exists() && it.length() > 1024L }
+            val playable = active != null || decodedFrames.size > 1
+            when {
+                mp4Failed && !playable -> {
+                    mp4RetryCount++
+                    isPlaying = true
+                }
+                chunkDownloadFailed && decodedVideoFile == null && !playable -> {
+                    fetchRetryNonce++
+                }
+                playable -> {
+                    isPlaying = !isPlaying
+                }
+            }
         }
     }
 
-    LaunchedEffect(isPlaying) {
-        onPlayingStateChanged?.invoke(isPlaying)
+    LaunchedEffect(isPlaying, mp4Failed, decodedVideoFile?.absolutePath, decodedFrames.size) {
+        val active = decodedVideoFile?.takeIf { !mp4Failed && it.exists() && it.length() > 1024L }
+        val playable = active != null || decodedFrames.size > 1
+        onPlayingStateChanged?.invoke(isPlaying && playable)
     }
 
     LaunchedEffect(localAudioFile?.absolutePath, postId, audioChunkCount, audioFileExt) {
@@ -278,6 +320,20 @@ fun LiveClipPlayer(
     val audioManager = remember(context) {
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, syncedMusicKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isPlaying = false
+                ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(activeMp4File?.absolutePath) {
         val path = activeMp4File?.absolutePath ?: return@LaunchedEffect
@@ -302,10 +358,20 @@ fun LiveClipPlayer(
         }
     }
 
-    DisposableEffect(activeMp4File?.absolutePath, isPlaying, isMuted, hasAudioTrack) {
+    DisposableEffect(
+        activeMp4File?.absolutePath,
+        isPrepared,
+        resolvedMusicFile?.absolutePath,
+        isPlaying,
+        isMuted,
+        hasAudioTrack,
+        decodedFrames.size
+    ) {
+        val canStartSyncedMusic = (activeMp4File != null && isPrepared) ||
+            (activeMp4File == null && decodedFrames.size > 1)
         var focusRequest: AudioFocusRequest? = null
         var legacyFocusGranted = false
-        if (isPlaying && !isMuted && hasAudioTrack && audioManager != null) {
+        if (isPlaying && !isMuted && hasAudioTrack && activeMp4File != null && isPrepared && audioManager != null) {
             try {
                 if (audioManager.mode != AudioManager.MODE_NORMAL) {
                     audioManager.mode = AudioManager.MODE_NORMAL
@@ -333,15 +399,22 @@ fun LiveClipPlayer(
                 legacyFocusGranted = true
             }
         }
-        if (isPlaying && !isMuted && resolvedMusicFile != null) {
+        if (isPlaying && !isMuted && canStartSyncedMusic && resolvedMusicFile != null) {
             val audioFile = resolvedMusicFile!!
             if (audioFile.exists() && audioFile.length() > 256L) {
+                val resumeOffsetMs = if (totalDurationMs > 500 && currentPosMs >= totalDurationMs - 200) {
+                    0
+                } else {
+                    currentPosMs.coerceAtLeast(0)
+                }
                 ImportedMusicPlayerController.playFile(
                     key = syncedMusicKey,
                     file = audioFile,
                     context = context,
                     volumePercent = musicVolumePercent,
-                    loop = true,
+                    loop = false,
+                    seekToMs = resumeOffsetMs,
+                    maxDurationMs = totalDurationMs.coerceAtLeast(0),
                     requestAudioFocus = !hasAudioTrack
                 )
             }
@@ -394,18 +467,33 @@ fun LiveClipPlayer(
                 Log.w("LiveClipPlayer", "MediaPlayer state error", e)
             }
         }
+        var lastPosMs = currentPosMs
         while (mp != null && isPrepared && isPlaying) {
             isDeviceMediaMuted = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 1) == 0
             try {
                 val pos = mp.currentPosition
                 val dur = mp.duration.coerceAtLeast(totalDurationMs).coerceAtLeast(1000)
+                if (!isMuted && resolvedMusicFile != null) {
+                    ImportedMusicPlayerController.setMaxDurationIfKey(syncedMusicKey, dur)
+                    if (ImportedMusicPlayerController.hasReachedClipEnd(pos, dur)) {
+                        ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+                    } else {
+                        ImportedMusicPlayerController.syncToClipLoopIfKey(
+                            key = syncedMusicKey,
+                            clipPosMs = pos,
+                            lastClipPosMs = lastPosMs,
+                            clipDurationMs = dur
+                        )
+                    }
+                }
+                lastPosMs = pos
                 currentPosMs = pos
                 totalDurationMs = dur
                 progressFraction = (pos.toFloat() / dur).coerceIn(0f, 1f)
             } catch (_: Exception) {
                 break
             }
-            delay(150L)
+            delay(80L)
         }
     }
 
@@ -413,15 +501,29 @@ fun LiveClipPlayer(
     LaunchedEffect(activeMp4File, isPlaying, decodedFrames) {
         if (activeMp4File != null) return@LaunchedEffect
         if (!isPlaying || decodedFrames.size <= 1) return@LaunchedEffect
+        val estTotalSec = durationSeconds.coerceAtLeast(decodedFrames.size)
+        totalDurationMs = estTotalSec * 1000
+        ImportedMusicPlayerController.setMaxDurationIfKey(syncedMusicKey, totalDurationMs)
         while (isPlaying) {
             delay(420L)
-            frameIndex = (frameIndex + 1) % decodedFrames.size
+            val nextIdx = frameIndex + 1
+            if (nextIdx >= decodedFrames.size) {
+                // End motion clip and stop imported music strictly together
+                ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+                frameIndex = 0
+                currentPosMs = 0
+                progressFraction = 0f
+                isPlaying = false
+                break
+            }
+            frameIndex = nextIdx
             progressFraction = ((frameIndex + 1).toFloat() / decodedFrames.size).coerceIn(0f, 1f)
-            val estTotalSec = durationSeconds.coerceAtLeast(decodedFrames.size)
             currentPosMs = ((progressFraction * estTotalSec) * 1000).toInt()
-            totalDurationMs = estTotalSec * 1000
         }
     }
+
+    val canPlayMedia = activeMp4File != null || decodedFrames.size > 1
+    val canRetryMedia = mp4Failed || (chunkDownloadFailed && decodedVideoFile == null)
 
     Box(
         modifier = modifier
@@ -429,8 +531,17 @@ fun LiveClipPlayer(
             .clip(RoundedCornerShape(16.dp))
             .background(StudioObsidian)
             .clickable {
-                if (!isFetchingChunks) {
-                    isPlaying = !isPlaying
+                when {
+                    isFetchingChunks -> Unit
+                    canRetryMedia && !canPlayMedia -> {
+                        if (mp4Failed) {
+                            mp4RetryCount++
+                            isPlaying = true
+                        } else {
+                            fetchRetryNonce++
+                        }
+                    }
+                    canPlayMedia -> isPlaying = !isPlaying
                 }
             }
             .testTag(testTagPrefix)
@@ -438,8 +549,10 @@ fun LiveClipPlayer(
         if (activeMp4File != null) {
             val previewBmp = decodedFrames.firstOrNull() ?: fallbackBitmap
 
-            key(activeMp4File.absolutePath) {
-                DisposableEffect(activeMp4File.absolutePath) {
+            key("${activeMp4File.absolutePath}_$mp4RetryCount") {
+                var activeSurface by remember { mutableStateOf<AndroidSurface?>(null) }
+
+                DisposableEffect(activeMp4File.absolutePath, mp4RetryCount) {
                     onDispose {
                         try {
                             mediaPlayer?.stop()
@@ -449,6 +562,11 @@ fun LiveClipPlayer(
                             mediaPlayer?.release()
                         } catch (_: Exception) {
                         }
+                        try {
+                            activeSurface?.release()
+                        } catch (_: Exception) {
+                        }
+                        activeSurface = null
                         mediaPlayer = null
                         isPrepared = false
                         hasRenderedVideoFrame = false
@@ -486,7 +604,12 @@ fun LiveClipPlayer(
                                     width: Int,
                                     height: Int
                                 ) {
+                                    try {
+                                        activeSurface?.release()
+                                    } catch (_: Exception) {
+                                    }
                                     val androidSurface = AndroidSurface(surfaceTexture)
+                                    activeSurface = androidSurface
                                     try {
                                         mediaPlayer?.release()
                                         val mp = MediaPlayer().apply {
@@ -496,23 +619,46 @@ fun LiveClipPlayer(
                                                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                                                     .build()
                                             )
-                                            FileInputStream(activeMp4File).use { fis ->
-                                                setDataSource(fis.fd)
+                                            if (mp4RetryCount == 0) {
+                                                setDataSource(activeMp4File.absolutePath)
+                                            } else {
+                                                FileInputStream(activeMp4File).use { fis ->
+                                                    setDataSource(fis.fd, 0L, activeMp4File.length())
+                                                }
                                             }
                                             setSurface(androidSurface)
-                                            isLooping = true
+                                            isLooping = false
+                                            setOnCompletionListener { completedMp ->
+                                                // End video & stop imported music cleanly together at clip end
+                                                ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+                                                try {
+                                                    completedMp.seekTo(0)
+                                                } catch (_: Exception) {
+                                                }
+                                                currentPosMs = 0
+                                                progressFraction = 0f
+                                                isPlaying = false
+                                            }
                                             setOnVideoSizeChangedListener { player, vWidth, vHeight ->
                                                 videoW = vWidth
                                                 videoH = vHeight
                                                 updateTextureTransform(width, height)
                                                 if (player.duration > 0) {
                                                     totalDurationMs = player.duration
+                                                    ImportedMusicPlayerController.setMaxDurationIfKey(
+                                                        syncedMusicKey,
+                                                        player.duration
+                                                    )
                                                 }
                                             }
                                             setOnPreparedListener { preparedMp ->
                                                 isPrepared = true
                                                 if (preparedMp.duration > 0) {
                                                     totalDurationMs = preparedMp.duration
+                                                    ImportedMusicPlayerController.setMaxDurationIfKey(
+                                                        syncedMusicKey,
+                                                        preparedMp.duration
+                                                    )
                                                 }
                                                 try {
                                                     val tracks = preparedMp.trackInfo
@@ -531,17 +677,33 @@ fun LiveClipPlayer(
                                                 }
                                             }
                                             setOnErrorListener { _, what, extra ->
-                                                Log.w("LiveClipPlayer", "MediaPlayer error what=$what extra=$extra")
-                                                mp4Failed = true
+                                                Log.w("LiveClipPlayer", "MediaPlayer error what=$what extra=$extra retry=$mp4RetryCount")
                                                 isPrepared = false
+                                                if (mp4RetryCount == 0) {
+                                                    mp4RetryCount = 1
+                                                } else {
+                                                    mp4Failed = true
+                                                    if (decodedFrames.size <= 1) {
+                                                        isPlaying = false
+                                                        ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+                                                    }
+                                                }
                                                 true
                                             }
                                             prepareAsync()
                                         }
                                         mediaPlayer = mp
                                     } catch (e: Exception) {
-                                        Log.w("LiveClipPlayer", "Failed initializing MediaPlayer", e)
-                                        mp4Failed = true
+                                        Log.w("LiveClipPlayer", "Failed initializing MediaPlayer retry=$mp4RetryCount", e)
+                                        if (mp4RetryCount == 0) {
+                                            mp4RetryCount = 1
+                                        } else {
+                                            mp4Failed = true
+                                            if (decodedFrames.size <= 1) {
+                                                isPlaying = false
+                                                ImportedMusicPlayerController.stopIfKey(syncedMusicKey)
+                                            }
+                                        }
                                     }
                                 }
 
@@ -558,6 +720,11 @@ fun LiveClipPlayer(
                                         mediaPlayer?.release()
                                     } catch (_: Exception) {
                                     }
+                                    try {
+                                        activeSurface?.release()
+                                    } catch (_: Exception) {
+                                    }
+                                    activeSurface = null
                                     mediaPlayer = null
                                     isPrepared = false
                                     hasRenderedVideoFrame = false
@@ -630,9 +797,21 @@ fun LiveClipPlayer(
                     )
                 }
             }
-        } else if (!isPlaying) {
+        } else if (!isPlaying || !canPlayMedia) {
             Surface(
-                onClick = { isPlaying = true },
+                onClick = {
+                    when {
+                        canRetryMedia && !canPlayMedia -> {
+                            if (mp4Failed) {
+                                mp4RetryCount++
+                                isPlaying = true
+                            } else {
+                                fetchRetryNonce++
+                            }
+                        }
+                        canPlayMedia -> isPlaying = true
+                    }
+                },
                 color = Color.Black.copy(alpha = 0.74f),
                 border = BorderStroke(2.dp, PgpBadgeYellow),
                 shape = CircleShape,
@@ -644,7 +823,7 @@ fun LiveClipPlayer(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "Play live video",
+                        contentDescription = if (canRetryMedia && !canPlayMedia) "Retry live video" else "Play live video",
                         tint = PgpBadgeYellow,
                         modifier = Modifier.size(36.dp)
                     )
@@ -681,15 +860,24 @@ fun LiveClipPlayer(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = {
-                            if (!isFetchingChunks) {
-                                isPlaying = !isPlaying
+                            when {
+                                isFetchingChunks -> Unit
+                                canRetryMedia && !canPlayMedia -> {
+                                    if (mp4Failed) {
+                                        mp4RetryCount++
+                                        isPlaying = true
+                                    } else {
+                                        fetchRetryNonce++
+                                    }
+                                }
+                                canPlayMedia -> isPlaying = !isPlaying
                             }
                         },
                         modifier = Modifier.testTag("${testTagPrefix}_toggle_button")
                     ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause live clip" else "Play live clip",
+                            imageVector = if (isPlaying && canPlayMedia) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying && canPlayMedia) "Pause live clip" else "Play live clip",
                             tint = PgpBadgeYellow
                         )
                     }
@@ -700,13 +888,20 @@ fun LiveClipPlayer(
                         fontWeight = FontWeight.Medium
                     )
                     if (activeMp4File == null && !isFetchingChunks) {
+                        val badgeLabel = resolveClipFallbackBadgeLabel(
+                            mp4Failed = mp4Failed,
+                            chunkDownloadFailed = chunkDownloadFailed,
+                            frameCount = decodedFrames.size,
+                            hasImportedAudio = resolvedMusicFile != null || audioChunkCount > 0
+                        )
                         Spacer(Modifier.width(8.dp))
                         Surface(
                             color = PgpBadgeYellow.copy(alpha = 0.9f),
-                            shape = RoundedCornerShape(6.dp)
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("${testTagPrefix}_status_badge")
                         ) {
                             Text(
-                                text = if (decodedFrames.size > 1) "MOTION CLIP" else "NO AUDIO STREAM",
+                                text = badgeLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = PgpBadgeInk,
                                 fontWeight = FontWeight.Bold,
@@ -753,3 +948,33 @@ fun LiveClipPlayer(
         }
     }
 }
+
+internal fun resolveClipFallbackBadgeLabel(
+    mp4Failed: Boolean,
+    chunkDownloadFailed: Boolean,
+    frameCount: Int,
+    hasImportedAudio: Boolean
+): String = when {
+    mp4Failed && frameCount <= 1 -> "TAP TO RETRY"
+    chunkDownloadFailed && frameCount <= 1 -> "RETRY VIDEO"
+    frameCount > 1 -> "MOTION CLIP"
+    hasImportedAudio -> "PREVIEW READY"
+    else -> "NO VIDEO STREAM"
+}
+
+private fun hasPlayableMediaTrack(file: File): Boolean {
+    if (!file.exists() || file.length() <= 1024L) return false
+    val extractor = MediaExtractor()
+    return try {
+        extractor.setDataSource(file.absolutePath)
+        extractor.trackCount > 0
+    } catch (_: Exception) {
+        false
+    } finally {
+        try {
+            extractor.release()
+        } catch (_: Exception) {
+        }
+    }
+}
+

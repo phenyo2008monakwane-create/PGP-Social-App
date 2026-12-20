@@ -6,15 +6,27 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.FaceSignatureVector
+import com.example.data.GeminiKeyStore
+import com.example.data.HelpAssistantRepository
+import com.example.data.HelpChatMessage
+import com.example.data.HelpGuidesCatalog
+import com.example.data.OnDeviceFaceVerifier
+import com.example.firebase.AppCheckDiagnosticsStore
+import com.example.firebase.AppCheckHealthState
 import com.example.firebase.configureAppCheck
+import com.example.model.AdminAlert
+import com.example.model.AppReleaseConfig
 import com.example.model.CreatorEarningEvent
 import com.example.model.MediaType
 import com.example.model.PayoutRequest
@@ -24,17 +36,30 @@ import com.example.model.SocialPost
 import com.example.model.UiState
 import com.example.model.UserPrivateProfile
 import com.example.model.UserReport
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import com.example.ui.components.AppUpdatesProfileCard
+import com.example.ui.components.CeoAdminAlertsSection
+import com.example.ui.components.CeoAppReleasePublisherCard
 import com.example.ui.components.ImportMusicPickerCard
+import com.example.ui.components.ProfileIdentityBadges
+import com.example.ui.components.resolveClipFallbackBadgeLabel
 import com.example.ui.screens.AnalyticsLandingScreen
 import com.example.ui.screens.CameraStudioScreen
 import com.example.ui.screens.FeedScreen
+import com.example.ui.screens.HelpErrorBanner
+import com.example.ui.screens.HelpLandingScreen
 import com.example.ui.screens.ProfileLandingScreen
 import com.example.ui.screens.ReportsAndSafetyLandingScreen
 import com.example.ui.screens.WalletPayoutsScreen
 import com.example.ui.theme.PgpSocialTheme
 import com.example.util.BitmapUtils
+import com.example.util.IdentityLockHelper
 import com.example.util.ImportedAudioHelper
 import com.example.util.ImportedAudioTrack
+import com.example.util.ImportedMusicPlayerController
 import com.example.viewmodel.AnalyticsCalculator
 import com.example.viewmodel.DeleteAccountState
 import com.example.viewmodel.PostPublishState
@@ -42,6 +67,7 @@ import com.example.viewmodel.WalletSummary
 import java.io.File
 import com.google.firebase.FirebaseApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import java.text.SimpleDateFormat
@@ -118,7 +144,69 @@ class PgpSocialFeaturesTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText(
-            "Only Yellow-Badged likes earn P0.50 (max 2 paid likes per supporter/day). Minimum withdrawal: P20.00.",
+            "Only Yellow-Badged likes from other users earn P0.50 (max 2 paid likes per supporter/day). Minimum withdrawal: P20.00.",
+            substring = false
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun `wallet payouts screen shows verified likes breakdown and clean ledger header`() {
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                WalletPayoutsScreen(
+                    profile = testProfile,
+                    walletSummary = WalletSummary(
+                        todayThebe = 0,
+                        dailyCapThebe = 10_000,
+                        totalEarnedThebe = 0,
+                        totalRequestedThebe = 0,
+                        availableThebe = 0,
+                        todayPaidLikesCount = 0,
+                        totalPaidLikesCount = 0,
+                        postVerifiedLikesCount = 3
+                    ),
+                    payoutsState = UiState.Success(emptyList()),
+                    onRequestPayout = { _, _, _ -> },
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Pula Earnings Ledger").assertIsDisplayed()
+        composeTestRule.onNodeWithText("50% Ad-Pool").assertIsDisplayed()
+        composeTestRule.onNodeWithText("All-time: 0 paid (P0.00)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wallet_verified_likes_breakdown").assertIsDisplayed()
+        composeTestRule.onNodeWithText(
+            "Your posts have 3 verified likes (0 paid in ledger).",
+            substring = true
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun `wallet payouts screen shows error banner when ledger fails to load`() {
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                WalletPayoutsScreen(
+                    profile = testProfile,
+                    walletSummary = WalletSummary(
+                        todayThebe = 0,
+                        dailyCapThebe = 10_000,
+                        totalEarnedThebe = 0,
+                        totalRequestedThebe = 0,
+                        availableThebe = 0,
+                        todayPaidLikesCount = 0,
+                        loadError = "Network unavailable"
+                    ),
+                    payoutsState = UiState.Success(emptyList()),
+                    onRequestPayout = { _, _, _ -> },
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("wallet_load_error_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText(
+            "Could not load earnings ledger: Network unavailable",
             substring = false
         ).assertIsDisplayed()
     }
@@ -571,4 +659,445 @@ class PgpSocialFeaturesTest {
         composeTestRule.onNodeWithTag("profile_open_analytics_card").performClick()
         assertTrue(openedAnalytics)
     }
+
+    @Test
+    fun `app check diagnostics store applies and clears cooldown cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        AppCheckDiagnosticsStore.resetForTest()
+
+        val baseTime = 1_765_000_000_000L
+        AppCheckDiagnosticsStore.recordFailure(
+            context = context,
+            rawDetail = "Error returned from API. code: 403 body: App attestation failed.",
+            nowMs = baseTime
+        )
+        assertTrue(AppCheckDiagnosticsStore.remainingCooldownSeconds(baseTime + 5_000L) > 100L)
+
+        // Hydrate simulates process restart while cooldown is still active
+        AppCheckDiagnosticsStore.hydrate(context, nowMs = baseTime + 10_000L)
+        assertTrue(AppCheckDiagnosticsStore.healthState.value is AppCheckHealthState.Failed)
+
+        AppCheckDiagnosticsStore.recordSuccess(context, nowMs = baseTime + 20_000L)
+        assertEquals(0L, AppCheckDiagnosticsStore.remainingCooldownSeconds(baseTime + 20_000L))
+        assertTrue(AppCheckDiagnosticsStore.healthState.value is AppCheckHealthState.Verified)
+    }
+
+    @Test
+    fun `studio renders guided app check banner on app check error`() {
+        val failedState = AppCheckHealthState.Failed(
+            provider = "reCAPTCHA Enterprise",
+            versionLabel = "v2.7 (Build 9)",
+            rawDetail = "code: 403 body: App attestation failed.",
+            cooldownUntilMs = 0L
+        )
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                CameraStudioScreen(
+                    profile = testProfile,
+                    publishState = PostPublishState.Error(
+                        message = "App Check verification failed",
+                        isAppCheckError = true
+                    ),
+                    onModerateAndPublish = { _, _, _, _, _, _, _, _, _, _ -> },
+                    onResetState = {},
+                    onPostPublished = {},
+                    appCheckHealthState = failedState
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("appcheck_status_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("appcheck_fix_setup_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("appcheck_test_connection_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `help landing screen renders quick prompts, filters offline guides, and opens reports hub`() {
+        var askedPrompt = ""
+        var openedReports = false
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                HelpLandingScreen(
+                    profile = testProfile,
+                    messages = listOf(
+                        HelpChatMessage(id = "m1", isUser = true, text = "How do I earn Pula?"),
+                        HelpChatMessage(id = "m2", isUser = false, text = "Earn P0.50 per verified Yellow-Badge like.")
+                    ),
+                    isGenerating = false,
+                    errorBanner = null,
+                    onAskQuestion = { askedPrompt = it },
+                    onClearChat = {},
+                    onDismissError = {},
+                    onOpenReportsHub = { openedReports = true },
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("help_landing_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("help_quick_prompt_0").performClick()
+        assertEquals(HelpGuidesCatalog.quickPrompts.first(), askedPrompt)
+
+        composeTestRule.onNodeWithTag("help_list").performScrollToNode(hasTestTag("help_guide_search_input"))
+        composeTestRule.onNodeWithTag("help_guide_search_input").performTextInput("payout")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("help_list").performScrollToNode(hasTestTag("help_guide_card_wallet_payouts"))
+        composeTestRule.onNodeWithTag("help_guide_card_wallet_payouts").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("help_list").performScrollToNode(hasTestTag("help_open_reports_button"))
+        composeTestRule.onNodeWithTag("help_open_reports_button").performClick()
+        assertTrue(openedReports)
+    }
+
+    @Test
+    fun `help landing screen shows admin controls only to CEO and hides key UI from regular users`() {
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                HelpLandingScreen(
+                    profile = testProfile,
+                    messages = emptyList(),
+                    isGenerating = false,
+                    isCeo = true,
+                    errorBanner = HelpErrorBanner(
+                        message = "Admin notice: Keyless Firebase AI needs App Check finished.",
+                        isAppCheckError = true
+                    ),
+                    onAskQuestion = {},
+                    onClearChat = {},
+                    onDismissError = {},
+                    onOpenReportsHub = {},
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("help_settings_key_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("help_list").performScrollToNode(hasTestTag("help_error_banner"))
+        composeTestRule.onNodeWithTag("help_error_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("help_admin_controls_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `help landing screen hides all key and admin controls from regular users`() {
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                HelpLandingScreen(
+                    profile = testProfile.copy(ceoBadge = false),
+                    messages = emptyList(),
+                    isGenerating = false,
+                    isCeo = false,
+                    errorBanner = HelpErrorBanner(
+                        message = "Gemini is warming up right now. Please try again later.",
+                        isAppCheckError = true,
+                        isGeminiKeyError = true
+                    ),
+                    onAskQuestion = {},
+                    onClearChat = {},
+                    onDismissError = {},
+                    onOpenReportsHub = {},
+                    onNavigateBack = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Admin Controls").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithText("Connect Gemini").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("help_list").performScrollToNode(hasTestTag("help_error_banner"))
+        composeTestRule.onNodeWithTag("help_error_banner").assertIsDisplayed()
+    }
+
+    @Test
+    fun `on-device face verifier approves same face, rejects different face, and blocks unsafe captions`() {
+        val refPatch = FloatArray(256) { i -> kotlin.math.sin(i * 0.25f) }
+        val samePersonSlightlyLit = FloatArray(256) { i -> kotlin.math.sin(i * 0.25f) + 0.08f }
+        val differentPersonPatch = FloatArray(256) { i -> -kotlin.math.cos(i * 0.7f) }
+
+        val refSig = FaceSignatureVector(
+            ratios = floatArrayOf(0.55f, 0.02f, 1.15f, 0.85f, 1.80f, 0.02f),
+            lumaPatch = refPatch,
+            chromaVector = floatArrayOf(0.42f, 0.34f, 0.24f),
+            hasLandmarks = true
+        )
+        val samePersonSig = FaceSignatureVector(
+            ratios = floatArrayOf(0.57f, 0.03f, 1.13f, 0.83f, 1.78f, 0.03f),
+            lumaPatch = samePersonSlightlyLit,
+            chromaVector = floatArrayOf(0.41f, 0.34f, 0.25f),
+            hasLandmarks = true
+        )
+        val differentPersonSig = FaceSignatureVector(
+            ratios = floatArrayOf(0.95f, 0.28f, 1.65f, 1.35f, 2.40f, 0.30f),
+            lumaPatch = differentPersonPatch,
+            chromaVector = floatArrayOf(0.28f, 0.35f, 0.37f),
+            hasLandmarks = true
+        )
+
+        val sameScore = OnDeviceFaceVerifier.combineMatchScore(refSig, samePersonSig)
+        val diffScore = OnDeviceFaceVerifier.combineMatchScore(refSig, differentPersonSig)
+        assertTrue("Expected same-face match >= threshold, got $sameScore", sameScore >= OnDeviceFaceVerifier.FACE_MATCH_THRESHOLD_PERCENT)
+        assertTrue("Expected different-face match < threshold, got $diffScore", diffScore < OnDeviceFaceVerifier.FACE_MATCH_THRESHOLD_PERCENT)
+
+        assertNotNull(OnDeviceFaceVerifier.checkCaptionSafety("Check out these nudes"))
+        assertEquals(null, OnDeviceFaceVerifier.checkCaptionSafety("Sunny afternoon in Gaborone!"))
+    }
+
+    @Test
+    fun `feed header shows prominent Help AI button and triggers navigation`() {
+        var helpOpened = false
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                FeedScreen(
+                    myProfile = testProfile,
+                    postsState = UiState.Success(emptyList()),
+                    follows = emptyList(),
+                    sponsoredAds = emptyList(),
+                    onTrackImpression = {},
+                    onLikePost = {},
+                    onFollowAndChat = {},
+                    onBlockAndReport = { _, _, _, _, _, _, _, _, _ -> },
+                    onHideOwnPost = {},
+                    onOpenCapture = {},
+                    onOpenHelp = { helpOpened = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Help AI").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("feed_open_help_button").performClick()
+        assertTrue(helpOpened)
+    }
+
+    @Test
+    fun `synced music restarts on clip loop or clip end and stays steady mid-clip`() {
+        assertTrue(
+            "Expected music restart when clip wraps back to start",
+            ImportedMusicPlayerController.shouldRestartSyncedMusic(
+                clipPosMs = 200,
+                lastClipPosMs = 7800,
+                clipDurationMs = 8000,
+                musicPosMs = 7800
+            )
+        )
+        assertTrue(
+            "Expected music cutoff/restart when music reaches clip duration",
+            ImportedMusicPlayerController.shouldRestartSyncedMusic(
+                clipPosMs = 7950,
+                lastClipPosMs = 7850,
+                clipDurationMs = 8000,
+                musicPosMs = 7920
+            )
+        )
+        assertFalse(
+            "Expected music to continue uninterrupted mid-clip",
+            ImportedMusicPlayerController.shouldRestartSyncedMusic(
+                clipPosMs = 3000,
+                lastClipPosMs = 2900,
+                clipDurationMs = 8000,
+                musicPosMs = 3000
+            )
+        )
+        assertTrue(
+            "Expected strict cutoff when music reaches clip end boundary",
+            ImportedMusicPlayerController.hasReachedClipEnd(musicPosMs = 7950, maxDurationMs = 8000)
+        )
+        assertFalse(
+            "Expected music to keep playing before clip end boundary",
+            ImportedMusicPlayerController.hasReachedClipEnd(musicPosMs = 5000, maxDurationMs = 8000)
+        )
+    }
+
+    @Test
+    fun `direct gemini sse parser extracts text and key store rejects placeholders`() {
+        val sseLine = """data: {"candidates":[{"content":{"parts":[{"text":"Dumela! "},{"text":"How can I help?"}]}}]}"""
+        assertEquals("Dumela! How can I help?", HelpAssistantRepository.parseGeminiSseLine(sseLine))
+        assertEquals(null, HelpAssistantRepository.parseGeminiSseLine("data: [DONE]"))
+        assertEquals(null, HelpAssistantRepository.parseGeminiSseLine(": keep-alive"))
+
+        assertFalse(GeminiKeyStore.isPlausibleApiKey("REPLACE_WITH_GEMINI_API_KEY"))
+        assertFalse(GeminiKeyStore.isPlausibleApiKey("short"))
+        assertTrue(GeminiKeyStore.isPlausibleApiKey("AIzaSyTestExampleKey1234567890"))
+    }
+
+    @Test
+    fun `clip fallback badge shows retry or motion status instead of misleading no audio stream`() {
+        assertEquals(
+            "TAP TO RETRY",
+            resolveClipFallbackBadgeLabel(
+                mp4Failed = true,
+                chunkDownloadFailed = false,
+                frameCount = 1,
+                hasImportedAudio = true
+            )
+        )
+        assertEquals(
+            "RETRY VIDEO",
+            resolveClipFallbackBadgeLabel(
+                mp4Failed = false,
+                chunkDownloadFailed = true,
+                frameCount = 1,
+                hasImportedAudio = true
+            )
+        )
+        assertEquals(
+            "MOTION CLIP",
+            resolveClipFallbackBadgeLabel(
+                mp4Failed = true,
+                chunkDownloadFailed = false,
+                frameCount = 4,
+                hasImportedAudio = true
+            )
+        )
+        assertEquals(
+            "PREVIEW READY",
+            resolveClipFallbackBadgeLabel(
+                mp4Failed = false,
+                chunkDownloadFailed = false,
+                frameCount = 1,
+                hasImportedAudio = true
+            )
+        )
+        assertEquals(
+            "NO VIDEO STREAM",
+            resolveClipFallbackBadgeLabel(
+                mp4Failed = false,
+                chunkDownloadFailed = false,
+                frameCount = 1,
+                hasImportedAudio = false
+            )
+        )
+    }
+
+    @Test
+    fun `local clip persistence saves and retrieves recorded mp4 before publish`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val postId = "clip_test_post_v34"
+        val sourceFile = File(context.cacheDir, "test_recorded_source.mp4")
+        try {
+            sourceFile.writeBytes(ByteArray(2048) { idx -> (idx % 127).toByte() })
+            val saved = IdentityLockHelper.persistLocalClipFile(context, postId, sourceFile.absolutePath)
+            assertNotNull(saved)
+            val retrieved = IdentityLockHelper.getLocalClipFile(context, postId)
+            assertNotNull(retrieved)
+            assertEquals(2048L, retrieved?.length())
+        } finally {
+            sourceFile.delete()
+            IdentityLockHelper.clearAllLocalClips(context)
+        }
+    }
+
+    @Test
+    fun `app release config detects newer https updates and rejects http or older builds`() {
+        val newerHttps = AppReleaseConfig(
+            latestVersionCode = 20,
+            latestVersionName = "3.8",
+            downloadUrl = "https://drive.google.com/file/d/abc/view"
+        )
+        val sameBuild = newerHttps.copy(latestVersionCode = 18)
+        val insecureHttp = newerHttps.copy(downloadUrl = "http://example.com/pgp.apk")
+
+        assertTrue(newerHttps.isNewerThan(18))
+        assertFalse(sameBuild.isNewerThan(18))
+        assertFalse(insecureHttp.isNewerThan(18))
+    }
+
+    @Test
+    fun `ceo admin alerts section renders payout request and marks settled`() {
+        var resolvedId = ""
+        val payoutAlert = AdminAlert(
+            id = "alert_payout_1",
+            alertType = "PAYOUT_REQUEST",
+            title = "Payment Request: P25.00 (Orange Money)",
+            message = "Kabo (@kabom) requested P25.00 to +26771234567 via Orange Money.",
+            actorUserId = "uid_kabo",
+            actorName = "Kabo",
+            actorHandle = "kabom",
+            amountThebe = 2500,
+            payoutProvider = "ORANGE_MONEY",
+            destinationPhone = "+26771234567",
+            status = "OPEN"
+        )
+
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                CeoAdminAlertsSection(
+                    adminAlertsState = UiState.Success(listOf(payoutAlert)),
+                    onResolveAlert = { resolvedId = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ceo_admin_alerts_section").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Payment Request: P25.00 (Orange Money)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("P25.00 • ORANGE MONEY • +26771234567").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("ceo_resolve_admin_alert_alert_payout_1").performClick()
+        assertEquals("alert_payout_1", resolvedId)
+    }
+
+    @Test
+    fun `profile app updates card triggers update link and manual check`() {
+        var openedUrl = ""
+        var checked = false
+        val release = AppReleaseConfig(
+            latestVersionCode = 20,
+            latestVersionName = "3.8",
+            downloadUrl = "https://drive.google.com/file/d/pgp38/view",
+            releaseNotes = "Faster video loading and instant admin payout alerts."
+        )
+
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                AppUpdatesProfileCard(
+                    latestRelease = release,
+                    isChecking = false,
+                    currentVersionCode = 18,
+                    currentVersionName = "3.6",
+                    onCheckForUpdates = { checked = true },
+                    onOpenUpdateLink = { openedUrl = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("profile_app_updates_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("profile_update_now_button").performClick()
+        assertEquals(release.downloadUrl, openedUrl)
+        composeTestRule.onNodeWithTag("profile_check_updates_button").performClick()
+        assertTrue(checked)
+    }
+
+    @Test
+    fun `ceo app release publisher validates https link before publishing`() {
+        var publishedVersionCode = 0
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    CeoAppReleasePublisherCard(
+                        currentRelease = null,
+                        isPublishing = false,
+                        onPublishRelease = { code, _, _, _, _ -> publishedVersionCode = code }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ceo_release_url_input").performScrollTo().performTextInput("http://bad-link.com/app.apk")
+        composeTestRule.onNodeWithTag("ceo_publish_release_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Download link must start with https://").performScrollTo().assertIsDisplayed()
+        assertEquals(0, publishedVersionCode)
+    }
+
+    @Test
+    fun `founder and ceo badge renders updated label`() {
+        composeTestRule.setContent {
+            PgpSocialTheme {
+                ProfileIdentityBadges(
+                    yellowBadge = true,
+                    ceoBadge = true
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("ceo_role_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithText("FOUNDER & CEO").assertIsDisplayed()
+    }
 }
+

@@ -300,6 +300,43 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "createdAt"]
+    },
+    "AdminAlert": {
+      "title": "AdminAlert",
+      "description": "CEO-only executive inbox event for payout requests and important platform events.",
+      "type": "object",
+      "properties": {
+        "alertType": { "type": "string", "enum": ["PAYOUT_REQUEST", "IDENTITY_VERIFIED", "ACCOUNT_DELETED", "IMPORTANT_EVENT"] },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "actorUserId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorHandle": { "type": "string" },
+        "amountThebe": { "type": "integer" },
+        "payoutProvider": { "type": "string", "enum": ["ORANGE_MONEY", "MYZAKA", "SMEGA"] },
+        "destinationPhone": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED"] },
+        "adminNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["alertType", "title", "message", "actorUserId", "actorName", "actorHandle", "status", "createdAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Latest app release metadata published by the CEO for in-app update prompts.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "publishedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestVersionCode", "latestVersionName", "downloadUrl", "releaseNotes", "forceUpdate", "publishedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -366,6 +403,14 @@
     "/deviceLocks/{lockId}": {
       "schema": { "$ref": "#/entities/SingleAccountLock" },
       "description": "One-account-per-device immutable uniqueness lock."
+    },
+    "/adminAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AdminAlert" },
+      "description": "CEO-only alerts inbox for payout requests, Omang verifications, account deletions, and important events."
+    },
+    "/appConfig/{docId}": {
+      "schema": { "$ref": "#/entities/AppReleaseConfig" },
+      "description": "Singleton latestRelease document controlling in-app update notifications and links."
     }
   }
 }

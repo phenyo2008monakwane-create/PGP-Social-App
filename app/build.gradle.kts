@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.pgpsocial.bwkgtq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "2.6"
+    versionCode = 18
+    versionName = "3.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -114,6 +114,7 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
+  implementation(libs.mlkit.face.detection)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
